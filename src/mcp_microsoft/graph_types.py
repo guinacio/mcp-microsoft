@@ -126,6 +126,7 @@ class GraphMessage(GraphModel):
     attachments: list[GraphAttachment] = Field(default_factory=list)
     last_modified_date_time: str | None = Field(default=None, alias="lastModifiedDateTime")
     is_draft: bool = Field(default=False, alias="isDraft")
+    parent_folder_id: str = Field(default="", alias="parentFolderId")
 
 
 class GraphCalendar(GraphModel):
@@ -226,6 +227,7 @@ class GraphIdentitySet(GraphModel):
 class GraphMailFolder(GraphModel):
     id: str = ""
     display_name: str = Field(default="", alias="displayName")
+    parent_folder_id: str = Field(default="", alias="parentFolderId")
     total_item_count: int | None = Field(default=None, alias="totalItemCount")
     unread_item_count: int | None = Field(default=None, alias="unreadItemCount")
     child_folder_count: int | None = Field(default=None, alias="childFolderCount")

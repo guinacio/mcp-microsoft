@@ -41,6 +41,13 @@ from mcp_microsoft.common.confirmation import (
     ConfirmationGranted,
     request_confirmation,
 )
+from mcp_microsoft.common.mail_folders import (
+    FOLDER_REFERENCE_DESCRIPTION,
+    ResolvedMailFolder,
+    resolve_mail_folder,
+    resolve_optional_mail_folder,
+    safe_folder_path_segment,
+)
 from mcp_microsoft.common.mail_utils import (
     format_mail_datetime,
     parse_recipients,
@@ -145,8 +152,17 @@ class _BatchExecutionResult(BaseModel):
 BodyType = Literal["text", "html"]
 
 
+_MESSAGE_SUMMARY_SELECT = (
+    "id,subject,from,receivedDateTime,isRead,bodyPreview,hasAttachments,"
+    "importance,parentFolderId"
+)
+
+
 class ListEmailsInput(ToolRequestModel):
-    folder: str = "inbox"
+    folder: str = Field(
+        default="inbox",
+        description=f"Folder to list. Defaults to 'inbox'. {FOLDER_REFERENCE_DESCRIPTION}",
+    )
     max_results: int = 10
     unread_only: bool = False
     sort_order: Literal["newest", "oldest"] = "newest"
@@ -166,8 +182,9 @@ class SearchEmailsInput(ToolRequestModel):
     folder: str | None = Field(
         default=None,
         description=(
-            "Optional folder name or ID. Omit to search the entire mailbox, "
-            "including system folders such as Sent Items, Drafts, Junk, and Deleted Items."
+            "Optional folder to search. Omit to search the entire mailbox, "
+            "including system folders such as Sent Items, Drafts, Junk, and Deleted Items. "
+            f"{FOLDER_REFERENCE_DESCRIPTION}"
         ),
     )
     profile: str | None = None
@@ -196,8 +213,9 @@ class FilterEmailsInput(ToolRequestModel):
     folder: str | None = Field(
         default=None,
         description=(
-            "Optional folder name or ID. Omit to filter the entire mailbox, "
-            "including system folders such as Sent Items, Drafts, Junk, and Deleted Items."
+            "Optional folder to filter. Omit to filter the entire mailbox, "
+            "including system folders such as Sent Items, Drafts, Junk, and Deleted Items. "
+            f"{FOLDER_REFERENCE_DESCRIPTION}"
         ),
     )
     max_results: int = 50
@@ -285,7 +303,9 @@ class MarkAsUnreadInput(ToolRequestModel):
 
 class MoveEmailInput(ToolRequestModel):
     message_id: str
-    destination_folder: str
+    destination_folder: str = Field(
+        description=f"Folder to move the message to. {FOLDER_REFERENCE_DESCRIPTION}",
+    )
     profile: str | None = None
 
 
@@ -302,8 +322,17 @@ class DeleteEmailInput(ToolRequestModel):
 
 class BulkMoveEmailsInput(ToolRequestModel):
     message_ids: list[str] | None = None
-    destination_folder: str = ""
-    source_folder: str | None = None
+    destination_folder: str = Field(
+        default="",
+        description=f"Folder to move the messages to (required). {FOLDER_REFERENCE_DESCRIPTION}",
+    )
+    source_folder: str | None = Field(
+        default=None,
+        description=(
+            "Move every message in this folder instead of passing message_ids. "
+            f"{FOLDER_REFERENCE_DESCRIPTION}"
+        ),
+    )
     profile: str | None = None
 
 
@@ -376,7 +405,12 @@ def _message_summary(msg: GraphMessage) -> MessageSummary:
         has_attachments=msg.has_attachments,
         importance=msg.importance,
         preview=msg.body_preview.replace("\n", " ")[:120],
+        parent_folder_id=msg.parent_folder_id,
     )
+
+
+def _folder_messages_path(folder: ResolvedMailFolder) -> str:
+    return f"/me/mailFolders/{safe_folder_path_segment(folder.folder_id)}/messages"
 
 
 def _attachment_info(att: GraphAttachment) -> AttachmentInfo:
@@ -409,9 +443,12 @@ async def list_emails(
     List emails from a mail folder.
 
     Args:
-        folder: Well-known folder name or folder ID.
-                Well-known names: inbox, sentitems, drafts, deleteditems,
-                junkemail, archive. Defaults to 'inbox'.
+        folder: Well-known folder name (inbox, sentitems, drafts,
+                deleteditems, junkemail, archive, ...), folder ID, slash path
+                from the mailbox root ('Inbox/Projects/2026'; the first
+                segment may be a well-known name), or exact display name.
+                Ambiguous or unknown names raise an error listing the
+                candidate paths. Defaults to 'inbox'.
         max_results: Maximum number of messages to return (1-100). Defaults to 10.
         unread_only: When True, return only unread messages. Defaults to False.
         sort_order: 'newest' (default) or 'oldest' first.
@@ -420,16 +457,18 @@ async def list_emails(
         profile: Microsoft 365 profile to use. Omit to use the default profile.
 
     Returns:
-        Structured message summaries with pagination metadata. When has_more is
+        Structured message summaries (each with parent_folder_id) with
+        pagination metadata and the resolved folder ID. When has_more is
         True, pass next_page_token as skip_token to retrieve the next page.
     """
     from urllib.parse import parse_qs, urlparse
 
     g = get_graph(params.profile)
+    folder = await resolve_mail_folder(g, params.folder)
     order = "receivedDateTime asc" if params.sort_order == "oldest" else "receivedDateTime desc"
     query: dict[str, Any] = {
         "$top": params.max_results,
-        "$select": "id,subject,from,receivedDateTime,isRead,bodyPreview,hasAttachments,importance",
+        "$select": _MESSAGE_SUMMARY_SELECT,
         "$orderby": order,
     }
     if params.unread_only:
@@ -440,7 +479,7 @@ async def list_emails(
     if params.skip_token is not None:
         query["$skiptoken"] = params.skip_token
 
-    result = await g.get(f"/me/mailFolders/{params.folder}/messages", params=query)
+    result = await g.get(_folder_messages_path(folder), params=query)
 
     messages = parse_graph_collection(result, GraphMessage)
     next_link = result.get("@odata.nextLink", "")
@@ -452,6 +491,7 @@ async def list_emails(
 
     return ListEmailsResponse(
         folder=params.folder,
+        resolved_folder_id=folder.folder_id,
         count=len(messages),
         messages=[_message_summary(msg) for msg in messages],
         next_page_token=next_page_token,
@@ -612,16 +652,23 @@ def _subject_search_filter(query: str) -> str | None:
     return f"contains(subject, '{subject}')"
 
 
-def _mail_collection_path(folder: str | None) -> str:
-    if folder:
-        return f"/me/mailFolders/{folder}/messages"
+def _mail_collection_path(folder: ResolvedMailFolder | None) -> str:
+    if folder is not None:
+        return _folder_messages_path(folder)
     return "/me/messages"
 
 
-def _mail_filter_fingerprint(params: FilterEmailsInput) -> str:
+def _mail_filter_fingerprint(
+    params: FilterEmailsInput, folder: ResolvedMailFolder | None = None
+) -> str:
+    # The cursor binds the folder the reference *resolved to*, not only the
+    # text the caller typed: if a name resolves to a different folder on a
+    # later page (renamed or moved folder), the cursor is rejected instead of
+    # silently continuing a listing of another folder.
     material = "\0".join(
         (
             params.folder or "",
+            folder.folder_id if folder is not None else "",
             params.from_address or "",
             params.subject_contains or "",
             params.received_after or "",
@@ -768,10 +815,13 @@ def _decode_mail_filter_cursor(
     return _graph_mail_continuation_request(state.page_link, expected_path)
 
 
-def _recipient_search_fingerprint(params: FilterEmailsInput) -> str:
+def _recipient_search_fingerprint(
+    params: FilterEmailsInput, folder: ResolvedMailFolder | None = None
+) -> str:
     material = "\0".join(
         (
             (params.folder or "").casefold(),
+            folder.folder_id if folder is not None else "",
             (params.to_address or "").casefold(),
             params.sort_order,
             params.profile or "",
@@ -816,7 +866,9 @@ async def _filter_emails_by_recipient(
     params: FilterEmailsInput,
 ) -> ListEmailsResponse:
     """Run the documented recipient KQL search and page its bounded result set."""
-    fingerprint = _recipient_search_fingerprint(params)
+    g = get_graph(params.profile)
+    folder = await resolve_optional_mail_folder(g, params.folder)
+    fingerprint = _recipient_search_fingerprint(params, folder)
     offset = 0
     if params.skip_token:
         offset = _decode_recipient_search_cursor(
@@ -824,16 +876,12 @@ async def _filter_emails_by_recipient(
             fingerprint=fingerprint,
         )
 
-    g = get_graph(params.profile)
     query = {
         "$top": _RECIPIENT_SEARCH_MAX_RESULTS,
-        "$select": (
-            "id,subject,from,receivedDateTime,isRead,bodyPreview,"
-            "hasAttachments,importance"
-        ),
+        "$select": _MESSAGE_SUMMARY_SELECT,
         "$search": _normalize_email_search_query(f"to:{params.to_address}"),
     }
-    result = await g.get(_mail_collection_path(params.folder), params=query)
+    result = await g.get(_mail_collection_path(folder), params=query)
     messages = parse_graph_collection(result, GraphMessage)
     messages.sort(
         key=lambda message: message.received_date_time or "",
@@ -852,6 +900,7 @@ async def _filter_emails_by_recipient(
 
     return ListEmailsResponse(
         folder=params.folder,
+        resolved_folder_id=folder.folder_id if folder is not None else None,
         count=len(page),
         messages=[_message_summary(message) for message in page],
         next_page_token=next_page_token,
@@ -879,17 +928,19 @@ async def search_emails(
             combine expressions.
         max_results: Maximum number of results (1-25). Values above 25 are
             capped by this tool. Defaults to 10.
-        folder: Optional well-known folder name or folder ID. Omit to search
-            the entire mailbox, including Sent, Drafts, Junk, and Deleted Items.
+        folder: Optional folder: well-known name, folder ID, slash path
+            ('Inbox/Projects'), or exact display name. Omit to search the
+            entire mailbox, including Sent, Drafts, Junk, and Deleted Items.
         profile: Microsoft 365 profile to use. Omit to use the default profile.
 
     Returns:
-        Structured search results.
+        Structured search results; each message carries parent_folder_id, the
+        ID of the folder it lives in.
     """
     g = get_graph(params.profile)
     query_params: dict[str, Any] = {
         "$top": min(params.max_results, 25),
-        "$select": "id,subject,from,receivedDateTime,isRead,bodyPreview,hasAttachments,importance",
+        "$select": _MESSAGE_SUMMARY_SELECT,
     }
     subject_filter = _subject_search_filter(params.query)
     if subject_filter:
@@ -899,7 +950,8 @@ async def search_emails(
         # be enclosed in one pair of double quotes.
         query_params["$search"] = _normalize_email_search_query(params.query)
 
-    path = _mail_collection_path(params.folder)
+    folder = await resolve_optional_mail_folder(g, params.folder)
+    path = _mail_collection_path(folder)
 
     result = await g.get(path, params=query_params)
     messages = parse_graph_collection(result, GraphMessage)
@@ -907,6 +959,7 @@ async def search_emails(
     return SearchEmailsResponse(
         query=params.query,
         folder=params.folder,
+        resolved_folder_id=folder.folder_id if folder is not None else None,
         count=len(messages),
         messages=[_message_summary(msg) for msg in messages],
     )
@@ -950,8 +1003,10 @@ async def filter_emails(
         has_attachments: When True, only messages with attachments.
             When False, only messages without.
         importance: Filter by importance level: 'low', 'normal', or 'high'.
-        folder: Optional well-known folder name or folder ID. Omit to filter
-            the entire mailbox, including Sent, Drafts, Junk, and Deleted Items.
+        folder: Optional folder: well-known name, folder ID, slash path
+            ('Inbox/Projects'), or exact display name. Omit to filter the
+            entire mailbox, including Sent, Drafts, Junk, and Deleted Items.
+            A pagination cursor is bound to the folder the name resolved to.
         max_results: Maximum number of messages to return (1-100). Defaults to 50.
         sort_order: 'newest' (default) or 'oldest' first.
         skip_token: Opaque, process-bound pagination cursor returned as
@@ -960,18 +1015,20 @@ async def filter_emails(
         profile: Microsoft 365 profile to use. Omit to use the default profile.
 
     Returns:
-        Structured message summaries with pagination metadata.
+        Structured message summaries (each with parent_folder_id) with
+        pagination metadata.
     """
     if params.to_address:
         return await _filter_emails_by_recipient(params)
 
     g = get_graph(params.profile)
-    path = _mail_collection_path(params.folder)
-    fingerprint = _mail_filter_fingerprint(params)
+    folder = await resolve_optional_mail_folder(g, params.folder)
+    path = _mail_collection_path(folder)
+    fingerprint = _mail_filter_fingerprint(params, folder)
     order = "receivedDateTime asc" if params.sort_order == "oldest" else "receivedDateTime desc"
     query: dict[str, Any] = {
         "$top": min(max(1, params.max_results), 100),
-        "$select": "id,subject,from,receivedDateTime,isRead,bodyPreview,hasAttachments,importance",
+        "$select": _MESSAGE_SUMMARY_SELECT,
         "$orderby": order,
     }
 
@@ -1028,6 +1085,7 @@ async def filter_emails(
 
     return ListEmailsResponse(
         folder=params.folder,
+        resolved_folder_id=folder.folder_id if folder is not None else None,
         count=len(messages),
         messages=[_message_summary(msg) for msg in messages],
         next_page_token=next_page_token,
@@ -1304,16 +1362,20 @@ async def move_email(params: MoveEmailInput) -> MoveEmailResponse:
     Args:
         message_id: The Graph message ID to move.
         destination_folder: Target folder — well-known name (e.g. 'archive',
-            'inbox', 'junkemail', 'deleteditems') or opaque folder ID.
+            'inbox', 'junkemail', 'deleteditems'), folder ID, slash path such
+            as 'Inbox/Projects/2026', or exact display name. Ambiguous or
+            unknown names fail before anything is moved.
         profile: Microsoft 365 profile to use. Omit to use the default profile.
 
     Returns:
-        Structured move confirmation.
+        Structured move confirmation, including the folder ID the destination
+        resolved to.
     """
     g = get_graph(params.profile)
+    destination = await resolve_mail_folder(g, params.destination_folder)
     result = await g.post(
         f"/me/messages/{params.message_id}/move",
-        json={"destinationId": params.destination_folder},
+        json={"destinationId": destination.folder_id},
     )
     moved_message = _graph_message_from_payload(result if isinstance(result, dict) else None)
     new_id = moved_message.id if moved_message and moved_message.id else params.message_id
@@ -1323,6 +1385,7 @@ async def move_email(params: MoveEmailInput) -> MoveEmailResponse:
         message_id=params.message_id,
         new_message_id=new_id,
         destination_folder=params.destination_folder,
+        resolved_destination_folder_id=destination.folder_id,
     )
 
 
@@ -1357,6 +1420,7 @@ async def trash_email(params: TrashEmailInput) -> TrashEmailResponse:
         message_id=params.message_id,
         new_message_id=new_id,
         destination_folder="deleteditems",
+        resolved_destination_folder_id="deleteditems",
         soft_delete=True,
         profile=params.profile,
     )
@@ -1605,12 +1669,15 @@ async def bulk_move_emails(
     1. Pass message_ids explicitly.
     2. Pass source_folder to move ALL messages from that folder (e.g. 'junkemail').
 
+    Both folder arguments accept a well-known name, a folder ID, a slash
+    path such as 'Inbox/Projects/2026', or an exact display name. Both are
+    resolved before any message is collected or moved; an ambiguous or
+    unknown name fails without moving anything.
+
     Args:
         message_ids: List of Graph message IDs to move. Optional if source_folder is set.
-        destination_folder: Target folder — well-known name (e.g. 'archive',
-            'inbox', 'junkemail', 'deleteditems') or opaque folder ID.
+        destination_folder: Target folder (see above), e.g. 'archive'.
         source_folder: Move all messages from this folder instead of specifying IDs.
-            Well-known names: inbox, sentitems, drafts, deleteditems, junkemail, archive.
         profile: Microsoft 365 profile to use. Omit to use the default profile.
 
     Returns:
@@ -1621,19 +1688,30 @@ async def bulk_move_emails(
 
     g = get_graph(params.profile)
     message_ids = params.message_ids
-
+    destination = await resolve_mail_folder(g, params.destination_folder)
+    source = None
     if params.source_folder and not message_ids:
-        message_ids = await _collect_folder_message_ids(g, params.source_folder)
+        source = await resolve_mail_folder(g, params.source_folder)
+        message_ids = await _collect_folder_message_ids(g, source.folder_id)
 
     if not message_ids:
-        return BulkMoveEmailsResponse(success=True, action="bulk_move", destination_folder=params.destination_folder, total=0, succeeded=0, failed=0)
+        return BulkMoveEmailsResponse(
+            success=True,
+            action="bulk_move",
+            destination_folder=params.destination_folder,
+            resolved_destination_folder_id=destination.folder_id,
+            resolved_source_folder_id=source.folder_id if source is not None else None,
+            total=0,
+            succeeded=0,
+            failed=0,
+        )
 
     plan = _build_batch_requests(
         message_ids,
         _BatchOperation(
             method="POST",
             url_template="/me/messages/{mid}/move",
-            body={"destinationId": params.destination_folder},
+            body={"destinationId": destination.folder_id},
         ),
     )
 
@@ -1651,6 +1729,8 @@ async def bulk_move_emails(
         success=len(batch_result.failures) == 0,
         action="bulk_move",
         destination_folder=params.destination_folder,
+        resolved_destination_folder_id=destination.folder_id,
+        resolved_source_folder_id=source.folder_id if source is not None else None,
         total=len(message_ids),
         succeeded=len(batch_result.succeeded_message_ids),
         failed=len(batch_result.failures),

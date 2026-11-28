@@ -11,11 +11,21 @@ Implemented:
 
 from __future__ import annotations
 
+from pydantic import Field
+
+from mcp_microsoft.common.mail_folders import (
+    DEFAULT_MAX_FOLDERS,
+    FOLDER_REFERENCE_DESCRIPTION,
+    MAX_FOLDERS_LIMIT,
+    resolve_optional_mail_folder,
+    safe_folder_path_segment,
+    walk_mail_folders,
+)
 from mcp_microsoft.common.request_model import ToolRequestModel
 from mcp_microsoft.common.tooling import DESTRUCTIVE_TOOL, READ_ONLY_TOOL, WRITE_TOOL, register_tool
 from mcp_microsoft.feature_flags import is_deletion_disabled
 from mcp_microsoft.graph import get_graph
-from mcp_microsoft.graph_types import GraphMailFolder, parse_graph_collection
+from mcp_microsoft.graph_types import GraphMailFolder
 from mcp_microsoft.models import (
     CreateFolderResponse,
     DeleteFolderResponse,
@@ -28,13 +38,34 @@ from mcp_microsoft.models import (
 # ---------------------------------------------------------------------------
 
 class ListFoldersInput(ToolRequestModel):
-    include_child_folders: bool = False
+    include_child_folders: bool = Field(
+        default=False,
+        description=(
+            "When true, list the whole folder tree (every depth). When false, list "
+            "only top-level folders."
+        ),
+    )
+    max_folders: int = Field(
+        default=DEFAULT_MAX_FOLDERS,
+        ge=1,
+        le=MAX_FOLDERS_LIMIT,
+        description=(
+            f"Maximum number of folders to return (1-{MAX_FOLDERS_LIMIT}). The response "
+            "sets truncated=true when the mailbox has more."
+        ),
+    )
     profile: str | None = None
 
 
 class CreateFolderInput(ToolRequestModel):
     display_name: str
-    parent_folder_id: str | None = None
+    parent_folder_id: str | None = Field(
+        default=None,
+        description=(
+            "Parent folder. Omit to create a top-level folder. "
+            + FOLDER_REFERENCE_DESCRIPTION
+        ),
+    )
     profile: str | None = None
 
 
@@ -45,76 +76,66 @@ class DeleteFolderInput(ToolRequestModel):
 
 async def list_folders(params: ListFoldersInput) -> ListFoldersResponse:
     """
-    List mail folders in the mailbox.
+    List mail folders in the mailbox, optionally the whole folder tree.
 
-    Returns all well-known folders (Inbox, SentItems, Drafts, DeletedItems,
-    JunkEmail, Archive) and any custom folders created by the user.
+    Top-level folders are always paginated to the end. With
+    include_child_folders=true every level below is listed too (Graph has no
+    single call for the whole tree, so each folder's children are fetched
+    separately and paginated). Hidden folders are not included, matching
+    Microsoft Graph's default.
+
+    The walk is bounded: at most max_folders folders, 300 Graph requests and
+    32 levels. When a bound stops it, truncated is true and truncation_reason
+    says which; shallower levels are always complete before deeper ones.
+    Read-only; requires a delegated Graph mail permission (this server
+    requests Mail.ReadWrite).
 
     Well-known folder names accepted by other tools:
-        inbox, sentitems, drafts, deleteditems, junkemail, archive
+        inbox, sentitems, drafts, deleteditems, junkemail, archive, outbox,
+        msgfolderroot, and the rest of Graph's well-known name table.
 
     Args:
-        include_child_folders: When True, recursively include child folders
-            for each top-level folder. Defaults to False.
+        include_child_folders: When True, list folders at every depth.
+            Defaults to False (top-level only).
+        max_folders: Maximum folders to return (1-1000, default 500).
         profile: Microsoft 365 profile to use. Omit to use the default profile.
 
     Returns:
-        Structured mail folder data.
+        Folders in tree order (each folder followed by its subfolders), each
+        with id, path (usable as a folder argument by the mail tools),
+        parent_folder_id, depth and counts, plus truncation status.
     """
     g = get_graph(params.profile)
-    query: dict = {
-        "$top": 50,
-        "$select": "id,displayName,totalItemCount,unreadItemCount,childFolderCount",
-    }
+    walk = await walk_mail_folders(
+        g,
+        recursive=params.include_child_folders,
+        max_folders=params.max_folders,
+    )
 
-    result = await g.get("/me/mailFolders", params=query)
-    folders = parse_graph_collection(result, GraphMailFolder)
-
-    all_folders: list[tuple[GraphMailFolder, bool, str]] = [
-        (folder, False, folder.display_name)
-        for folder in folders
-    ]
-
-    for folder in folders:
-        child_count = folder.child_folder_count or 0
-        if params.include_child_folders and child_count > 0:
-            folder_id = folder.id
-            child_result = await g.get(
-                f"/me/mailFolders/{folder_id}/childFolders",
-                params={
-                    "$top": 50,
-                    "$select": "id,displayName,totalItemCount,unreadItemCount,childFolderCount",
-                },
-            )
-            child_folders = parse_graph_collection(child_result, GraphMailFolder)
-            all_folders.extend(
-                (child_folder, True, f"  \u2514 {child_folder.display_name}")
-                for child_folder in child_folders
-            )
-
-    seen_ids: set = set()
-    items: list[MailFolderInfo] = []
-    for folder, is_child, display_label in all_folders:
-        fid = folder.id
-        if fid in seen_ids:
-            continue
-        seen_ids.add(fid)
-        items.append(
-            MailFolderInfo(
-                id=fid,
-                display_name=folder.display_name,
-                display_label=display_label,
-                unread_count=folder.unread_item_count or 0,
-                total_count=folder.total_item_count or 0,
-                child_folder_count=folder.child_folder_count or 0,
-                is_child=is_child,
-            )
+    items = [
+        MailFolderInfo(
+            id=node.id,
+            display_name=node.display_name,
+            display_label=(
+                f"{'  ' * node.depth}└ {node.display_name}" if node.depth else node.display_name
+            ),
+            path=node.path,
+            parent_folder_id=node.parent_folder_id,
+            depth=node.depth,
+            unread_count=node.unread_item_count,
+            total_count=node.total_item_count,
+            child_folder_count=node.child_folder_count,
+            is_child=node.depth > 0,
         )
+        for node in walk.folders
+    ]
 
     return ListFoldersResponse(
         count=len(items),
         include_child_folders=params.include_child_folders,
         folders=items,
+        truncated=walk.truncated,
+        truncation_reason=walk.truncation_reason,
     )
 
 
@@ -131,20 +152,24 @@ async def create_folder(
 
     Args:
         display_name: The name for the new folder.
-        parent_folder_id: Optional parent folder ID or well-known name
-            (e.g. 'inbox'). When omitted, the folder is created at the
-            top level of the mailbox (under the root).
+        parent_folder_id: Optional parent folder: a well-known name (e.g.
+            'inbox'), a folder ID, a slash path such as 'Inbox/Projects', or an
+            exact display name. Ambiguous or unknown names fail without
+            creating anything. When omitted, the folder is created at the top
+            level of the mailbox (under the root).
         profile: Microsoft 365 profile to use. Omit to use the default profile.
 
     Returns:
-        Structured folder creation confirmation.
+        Structured folder creation confirmation, including the folder ID the
+        parent resolved to.
     """
     g = get_graph(params.profile)
     payload = {"displayName": params.display_name}
 
-    if params.parent_folder_id:
+    parent = await resolve_optional_mail_folder(g, params.parent_folder_id)
+    if parent is not None:
         raw_result = await g.post(
-            f"/me/mailFolders/{params.parent_folder_id}/childFolders",
+            f"/me/mailFolders/{safe_folder_path_segment(parent.folder_id)}/childFolders",
             json=payload,
         )
     else:
@@ -157,6 +182,7 @@ async def create_folder(
         folder_id=result.id or "unknown",
         display_name=result.display_name or params.display_name,
         parent_folder_id=params.parent_folder_id,
+        resolved_parent_folder_id=parent.folder_id if parent is not None else None,
     )
 
 
