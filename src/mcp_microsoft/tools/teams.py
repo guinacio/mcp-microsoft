@@ -65,7 +65,7 @@ from mcp_microsoft.feature_flags import (
     is_teams_ai_insights_enabled,
     is_teams_meeting_artifacts_enabled,
 )
-from mcp_microsoft.graph import get_graph
+from mcp_microsoft.graph import GraphRequestError, get_graph, graph_error_from
 from mcp_microsoft.graph_types import (
     GraphCallAiInsight,
     GraphCallRecording,
@@ -201,41 +201,55 @@ def _meeting_detail_response(meeting: GraphOnlineMeetingDetail) -> MeetingDetail
     )
 
 
-def _meeting_artifact_error(exc: httpx.HTTPStatusError, artifact_name: str) -> RuntimeError:
+def _meeting_artifact_error(exc: httpx.HTTPStatusError, artifact_name: str) -> GraphRequestError:
+    # GraphRequestError (a ToolError) keeps both the explanation and Graph's
+    # status/code/request-id visible to remote callers despite error masking.
     status = exc.response.status_code if exc.response is not None else None
     if status in {400, 404}:
-        return RuntimeError(
-            f"{artifact_name} is unavailable for this meeting. Microsoft Graph only exposes "
-            f"{artifact_name.lower()} for calendar-backed online meetings that have not expired."
+        return graph_error_from(
+            exc,
+            explanation=(
+                f"{artifact_name} is unavailable for this meeting. Microsoft Graph only exposes "
+                f"{artifact_name.lower()} for calendar-backed online meetings that have not expired."
+            ),
         )
-    return RuntimeError(f"Unable to access {artifact_name}: {exc}")
+    return graph_error_from(exc, explanation=f"Unable to access {artifact_name}")
 
 
-def _meeting_recording_download_error(exc: httpx.HTTPStatusError) -> RuntimeError:
+def _meeting_recording_download_error(exc: httpx.HTTPStatusError) -> GraphRequestError:
     status = exc.response.status_code if exc.response is not None else None
     if status == 403:
-        return RuntimeError(
-            "Microsoft Graph denied the recording download. In delegated auth, meeting recording "
-            "content is typically available only to the meeting organizer unless tenant policy "
-            "allows participant downloads."
+        return graph_error_from(
+            exc,
+            explanation=(
+                "Microsoft Graph denied the recording download. In delegated auth, meeting recording "
+                "content is typically available only to the meeting organizer unless tenant policy "
+                "allows participant downloads."
+            ),
         )
     return _meeting_artifact_error(exc, "Meeting recording content")
 
 
-def _meeting_ai_insight_error(exc: httpx.HTTPStatusError) -> RuntimeError:
+def _meeting_ai_insight_error(exc: httpx.HTTPStatusError) -> GraphRequestError:
     status = exc.response.status_code if exc.response is not None else None
     if status == 403:
-        return RuntimeError(
-            "Microsoft Graph denied access to meeting AI insights. These tools require a work or "
-            "school account, the OnlineMeetingAiInsight.Read.All permission, and Microsoft 365 "
-            "Copilot licensing for the user."
+        return graph_error_from(
+            exc,
+            explanation=(
+                "Microsoft Graph denied access to meeting AI insights. These tools require a work or "
+                "school account, the OnlineMeetingAiInsight.Read.All permission, and Microsoft 365 "
+                "Copilot licensing for the user."
+            ),
         )
     if status in {400, 404}:
-        return RuntimeError(
-            "Meeting AI insights are unavailable for this meeting. Insights only work for "
-            "non-expired supported online meetings with Copilot-generated recap data."
+        return graph_error_from(
+            exc,
+            explanation=(
+                "Meeting AI insights are unavailable for this meeting. Insights only work for "
+                "non-expired supported online meetings with Copilot-generated recap data."
+            ),
         )
-    return RuntimeError(f"Unable to access meeting AI insights: {exc}")
+    return graph_error_from(exc, explanation="Unable to access meeting AI insights")
 
 
 def _extract_sender(from_obj: Any | None) -> str:

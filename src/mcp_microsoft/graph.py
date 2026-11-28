@@ -16,8 +16,11 @@ from __future__ import annotations
 
 import asyncio
 import http.cookiejar
+import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
+from http import HTTPStatus
 from typing import Any
 
 import httpx
@@ -28,20 +31,35 @@ from mcp_microsoft.identity import OboTokenProvider, ProfileTokenProvider, Token
 logger = logging.getLogger(__name__)
 
 
-class GraphAuthorizationError(ToolError, httpx.HTTPStatusError):
-    """A Graph 401/403 whose message must stay visible to the caller.
+class GraphRequestError(ToolError, httpx.HTTPStatusError):
+    """A non-2xx Microsoft Graph response, surfaced to the caller.
 
     In http mode the server runs with ``mask_error_details=True``, which
-    replaces every non-``ToolError`` exception with a generic message — leaving
-    a user whose consent expired or whose account lacks a permission with no
-    way to self-serve. Auth denials are safe to surface (the body is Entra's
-    own error text about the caller's request), so this class is *both* a
-    ``ToolError`` (survives masking) and an ``httpx.HTTPStatusError`` (existing
-    handlers, e.g. the Teams meeting-artifact translators, still catch it).
+    replaces every non-``ToolError`` exception with a generic message, so a
+    caller could not tell a bad folder ID from a permission, throttling or
+    validation error. This class is *both* a ``ToolError`` (survives masking)
+    and an ``httpx.HTTPStatusError`` (existing ``except httpx.HTTPStatusError``
+    handlers keep working; ``request``/``response`` stay set).
+
+    The message is built only from the HTTP status, Graph's ``error.code`` and
+    ``error.message``, and the ``request-id``/``client-request-id``. It never
+    contains the request URL (query strings carry ``$search``/``$filter``
+    values), request headers (the bearer token), or the request body; request
+    values Graph echoes inside its own message are redacted. The structured
+    fields are available as attributes for code that needs them.
     """
 
     def __init__(
-        self, message: str, *, request: httpx.Request, response: httpx.Response
+        self,
+        message: str,
+        *,
+        request: httpx.Request,
+        response: httpx.Response,
+        detail: str | None = None,
+        graph_code: str | None = None,
+        graph_message: str | None = None,
+        request_id: str | None = None,
+        client_request_id: str | None = None,
     ) -> None:
         Exception.__init__(self, message)
         # FastMCPError contract (fastmcp reads this when logging the error).
@@ -49,6 +67,22 @@ class GraphAuthorizationError(ToolError, httpx.HTTPStatusError):
         # httpx.HTTPStatusError contract.
         self.request = request
         self.response = response
+        self.status_code = response.status_code
+        # Caller-safe description of the Graph response without any tool
+        # explanation or auth hint (used when a translator re-wraps it).
+        self.detail = detail or message
+        self.graph_code = graph_code
+        self.graph_message = graph_message
+        self.request_id = request_id
+        self.client_request_id = client_request_id
+
+
+class GraphAuthorizationError(GraphRequestError):
+    """A Graph 401/403, with an actionable hint appended to the message.
+
+    Auth denials name the self-service fix (reconnect, or ask an admin for
+    consent) so a remote user is not left with a bare status code.
+    """
 
 
 _AUTH_DENIED_HINTS = {
@@ -140,30 +174,234 @@ def get_transfer_http_client() -> httpx.AsyncClient | None:
     return _transfer_client
 
 
-def _raise_for_status_enriched(response: httpx.Response) -> None:
-    """Raise for a 4xx/5xx response with the Graph error body appended.
+# ---------------------------------------------------------------------------
+# Graph error mapping (the single owner: every non-2xx Graph response is
+# turned into a GraphRequestError here)
+# ---------------------------------------------------------------------------
 
-    401/403 raise :class:`GraphAuthorizationError` (a ``ToolError`` that
-    survives http-mode error masking, still catchable as
-    ``httpx.HTTPStatusError``) with an actionable hint appended; every other
-    error status raises plain ``httpx.HTTPStatusError`` exactly as before.
-    """
+_GRAPH_CODE_MAX_LENGTH = 120
+_GRAPH_MESSAGE_MAX_LENGTH = 1_000
+_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+_CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]+")
+_BEARER_PATTERN = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+")
+_JWT_PATTERN = re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*")
+_QUOTED_LITERAL_PATTERN = re.compile(r"'((?:[^']|'')*)'|\"((?:[^\"\\]|\\.)*)\"")
+_REDACTED = "[redacted]"
+# Request values shorter than this are not scrubbed from Graph's message:
+# redacting "1" or "id" would shred the text without protecting anything.
+_MIN_REDACTED_VALUE_LENGTH = 3
+_MAX_REDACTED_VALUES = 200
+_MAX_SCANNED_BODY_BYTES = 256 * 1024
+
+
+def _single_line(text: str, max_length: int) -> str:
+    collapsed = _CONTROL_CHARACTERS.sub(" ", text).strip()
+    if len(collapsed) > max_length:
+        collapsed = f"{collapsed[: max_length - 1].rstrip()}…"
+    return collapsed
+
+
+def _collect_json_strings(value: Any, out: list[str]) -> None:
+    if len(out) >= _MAX_REDACTED_VALUES:
+        return
+    if isinstance(value, str):
+        out.append(value)
+    elif isinstance(value, dict):
+        for item in value.values():
+            _collect_json_strings(item, out)
+    elif isinstance(value, list):
+        for item in value:
+            _collect_json_strings(item, out)
+
+
+def _request_values(request: httpx.Request | None) -> list[str]:
+    """Values the caller sent that Graph might echo back in its message."""
+    if request is None:
+        return []
+    values: list[str] = []
     try:
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        # Append Graph error body for better diagnostics
+        for _key, raw in request.url.params.multi_items():
+            values.append(raw)
+            for single, double in _QUOTED_LITERAL_PATTERN.findall(raw):
+                values.append((single or double).replace("''", "'"))
+    except Exception:  # pragma: no cover - defensive; never break error mapping
+        pass
+    try:
+        content = request.content
+    except httpx.RequestNotRead:  # streamed body: nothing buffered to scan
+        content = b""
+    if content and len(content) <= _MAX_SCANNED_BODY_BYTES:
         try:
-            body = response.json()
-            error_info = body.get("error", {})
-            msg = f"{exc} | Graph error: {error_info.get('code')} — {error_info.get('message')}"
-        except Exception:
-            msg = str(exc)
-        hint = _AUTH_DENIED_HINTS.get(response.status_code)
-        if hint is not None:
-            raise GraphAuthorizationError(
-                f"{msg} | {hint}", request=exc.request, response=exc.response
-            ) from None
-        raise httpx.HTTPStatusError(msg, request=exc.request, response=exc.response) from None
+            _collect_json_strings(json.loads(content), values)
+        except (ValueError, UnicodeDecodeError):
+            pass
+    return [
+        value
+        for value in values[:_MAX_REDACTED_VALUES]
+        if len(value) >= _MIN_REDACTED_VALUE_LENGTH
+    ]
+
+
+def _sanitize_graph_message(message: str, request: httpx.Request | None) -> str:
+    text = _BEARER_PATTERN.sub(f"Bearer {_REDACTED}", message)
+    text = _JWT_PATTERN.sub(_REDACTED, text)
+    # Longest first so a value that contains a shorter one is removed whole.
+    for value in sorted(set(_request_values(request)), key=len, reverse=True):
+        if len(value) <= len(text) and value in text:
+            text = text.replace(value, _REDACTED)
+    return _single_line(text, _GRAPH_MESSAGE_MAX_LENGTH)
+
+
+def _safe_request_id(*candidates: Any) -> str | None:
+    for candidate in candidates:
+        if isinstance(candidate, str) and _REQUEST_ID_PATTERN.fullmatch(candidate.strip()):
+            return candidate.strip()
+    return None
+
+
+def _format_graph_error(
+    status_code: int,
+    *,
+    graph_code: str | None,
+    graph_message: str | None,
+    request_id: str | None,
+    client_request_id: str | None,
+    note: str | None = None,
+) -> str:
+    try:
+        reason = HTTPStatus(status_code).phrase
+    except ValueError:
+        reason = ""
+    text = f"Microsoft Graph returned HTTP {status_code}"
+    if reason:
+        text += f" ({reason})"
+    if note:
+        text += f" {note}"
+    graph_text = " — ".join(part for part in (graph_code, graph_message) if part)
+    if graph_text:
+        text += f": {graph_text}"
+    if not text.endswith((".", "!", "?", "…")):
+        text += "."
+    ids = [
+        f"{label}: {value}"
+        for label, value in (
+            ("request-id", request_id),
+            ("client-request-id", client_request_id),
+        )
+        if value
+    ]
+    if ids:
+        text += f" [{'; '.join(ids)}]"
+    return text
+
+
+def _response_request(response: httpx.Response) -> httpx.Request | None:
+    try:
+        return response.request
+    except RuntimeError:  # a Response built without a request (tests only)
+        return None
+
+
+def _compose_message(status_code: int, detail: str, explanation: str | None) -> str:
+    message = f"{explanation} | {detail}" if explanation else detail
+    hint = _AUTH_DENIED_HINTS.get(status_code)
+    if hint is not None:
+        message = f"{message} | {hint}"
+    return message
+
+
+def _error_class_for(status_code: int) -> type[GraphRequestError]:
+    return GraphAuthorizationError if status_code in _AUTH_DENIED_HINTS else GraphRequestError
+
+
+def graph_error_from_response(
+    response: httpx.Response,
+    *,
+    explanation: str | None = None,
+    note: str | None = None,
+) -> GraphRequestError:
+    """Build the caller-safe :class:`GraphRequestError` for a non-2xx response.
+
+    *explanation* (a tool's own wording, e.g. why an artifact is unavailable)
+    is prefixed; *note* is inserted after the status (e.g. retry exhaustion).
+    401/403 return :class:`GraphAuthorizationError` with the actionable hint.
+    """
+    request = _response_request(response)
+    graph_code: str | None = None
+    graph_message: str | None = None
+    inner: dict[str, Any] = {}
+    try:
+        body = response.json()
+    except Exception:
+        body = None
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        error = body["error"]
+        if isinstance(error.get("code"), str) and error["code"].strip():
+            graph_code = _single_line(error["code"], _GRAPH_CODE_MAX_LENGTH)
+        if isinstance(error.get("message"), str) and error["message"].strip():
+            graph_message = _sanitize_graph_message(error["message"], request) or None
+        raw_inner = error.get("innerError") or error.get("innererror")
+        if isinstance(raw_inner, dict):
+            inner = raw_inner
+
+    request_id = _safe_request_id(response.headers.get("request-id"), inner.get("request-id"))
+    client_request_id = _safe_request_id(
+        response.headers.get("client-request-id"), inner.get("client-request-id")
+    )
+
+    detail = _format_graph_error(
+        response.status_code,
+        graph_code=graph_code,
+        graph_message=graph_message,
+        request_id=request_id,
+        client_request_id=client_request_id,
+        note=note,
+    )
+    return _error_class_for(response.status_code)(
+        _compose_message(response.status_code, detail, explanation),
+        # The URL is never read from the request for the message; it is only
+        # kept for the httpx.HTTPStatusError contract.
+        request=request or httpx.Request("GET", GRAPH_BASE),
+        response=response,
+        detail=detail,
+        graph_code=graph_code,
+        graph_message=graph_message,
+        request_id=request_id,
+        client_request_id=client_request_id,
+    )
+
+
+def graph_error_from(
+    exc: httpx.HTTPStatusError, *, explanation: str | None = None
+) -> GraphRequestError:
+    """Re-express any Graph ``HTTPStatusError`` as a caller-safe error.
+
+    For tool-level translators that add their own explanation: the result
+    keeps the Graph detail and survives http-mode masking.
+    """
+    if not isinstance(exc, GraphRequestError):
+        return graph_error_from_response(exc.response, explanation=explanation)
+    return _error_class_for(exc.status_code)(
+        _compose_message(exc.status_code, exc.detail, explanation),
+        request=exc.request,
+        response=exc.response,
+        detail=exc.detail,
+        graph_code=exc.graph_code,
+        graph_message=exc.graph_message,
+        request_id=exc.request_id,
+        client_request_id=exc.client_request_id,
+    )
+
+
+def raise_for_graph_status(response: httpx.Response) -> None:
+    """Raise :class:`GraphRequestError` for any non-2xx Graph response."""
+    if response.is_success:
+        return
+    raise graph_error_from_response(response) from None
+
+
+# Kept under its historical name for internal callers.
+_raise_for_status_enriched = raise_for_graph_status
 
 
 class GraphClient:
@@ -225,12 +463,15 @@ class GraphClient:
                     await asyncio.sleep(wait)
                     continue
 
-                raise httpx.HTTPStatusError(
-                    f"Graph API returned {response.status_code} after {_MAX_RETRIES} attempts."
-                    f" Last Retry-After: {raw_retry_after or 'not provided'}.",
-                    request=response.request,
-                    response=response,
+                retry_after_note = (
+                    f"Retry-After {wait}s"
+                    if raw_retry_after
+                    else "no Retry-After"
                 )
+                raise graph_error_from_response(
+                    response,
+                    note=f"after {_MAX_RETRIES} attempts ({retry_after_note})",
+                ) from None
 
             return response
 
@@ -258,8 +499,9 @@ class GraphClient:
             Parsed JSON response as a Python dict/list, or None for 204 No Content.
 
         Raises:
-            httpx.HTTPStatusError: on 4xx/5xx responses (includes response body
-                in the message so callers can surface Graph error details).
+            GraphRequestError: on any non-2xx response (a ``ToolError`` and an
+                ``httpx.HTTPStatusError``) carrying the status, Graph error
+                code and message, and request IDs, never the request URL.
             RuntimeError: if auth token acquisition fails.
         """
         url = f"{GRAPH_BASE}{path}"

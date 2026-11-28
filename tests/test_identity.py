@@ -311,11 +311,19 @@ async def test_graph_401_hint_mentions_reconnecting(
 
 
 @pytest.mark.asyncio
-async def test_graph_404_stays_a_plain_masked_http_error(
+async def test_graph_404_is_a_caller_visible_request_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Non-auth Graph errors keep the existing type — masked in http mode."""
+    """Non-auth Graph errors survive http-mode masking too (issue #42).
+
+    This deliberately reverses the earlier contract (commit 81758c0) that kept
+    a Graph 404 a plain, masked ``httpx.HTTPStatusError``: the caller now gets
+    the status and Graph's code/message, and existing ``except
+    httpx.HTTPStatusError`` handlers still catch it.
+    """
     from fastmcp.exceptions import ToolError
+
+    from mcp_microsoft.graph import GraphAuthorizationError, GraphRequestError
 
     g, client = _mock_graph_client(
         monkeypatch,
@@ -328,8 +336,14 @@ async def test_graph_404_stays_a_plain_masked_http_error(
     finally:
         await client.aclose()
 
-    assert not isinstance(exc_info.value, ToolError)
-    assert "ErrorItemNotFound" in str(exc_info.value)
+    err = exc_info.value
+    assert isinstance(err, GraphRequestError)
+    assert isinstance(err, ToolError)
+    assert not isinstance(err, GraphAuthorizationError)
+    assert err.response.status_code == 404
+    assert "HTTP 404" in str(err)
+    assert "ErrorItemNotFound" in str(err)
+    assert "/me/messages/nope" not in str(err)
 
 
 @pytest.mark.asyncio
