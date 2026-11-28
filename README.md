@@ -50,7 +50,7 @@ The server ships as an MCPB bundle (`mcp-microsoft.mcpb`) for zero-friction inst
 - a path from the mailbox root, such as `Inbox/Projects/2026`. The first segment may be a well-known name (`inbox/Projects`), and a literal `/` in a folder name is written `\/`. `list_folders` returns paths in this form;
 - an exact display name.
 
-Matching is case-insensitive. A name that matches several folders fails with the candidate paths instead of picking one. Well-known names and IDs need no extra Graph calls. Names and paths are looked up on each call; nothing is cached. `delete_folder`, `bulk_trash_emails` and `bulk_delete_emails` deliberately accept only IDs and well-known names, as before.
+Matching is case-insensitive. A name that matches several folders fails with the candidate paths instead of picking one. A match is also refused, not guessed, if the folder search had to stop early in a very large mailbox. Well-known names and IDs need no extra Graph calls. Names and paths are looked up on each call; nothing is cached. `delete_folder`, `bulk_trash_emails` and `bulk_delete_emails` deliberately accept only IDs and well-known names, as before.
 Message summaries from `list_emails`, `search_emails` and `filter_emails` include `parent_folder_id`.
 - `list_attachments` / `download_attachment` — inspect and save attachments
 

@@ -756,3 +756,40 @@ async def test_child_listing_graph_error_propagates_unwrapped() -> None:
 
     with pytest.raises(GraphRequestError, match="ErrorAccessDenied"):
         await walk_mail_folders(FailingGraph(), recursive=True)
+
+
+@pytest.mark.asyncio
+async def test_truncated_search_never_returns_a_guessed_unique_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # With a tiny request budget only part of the tree is listed: "Reports"
+    # has one visible match but another one sits in the unlisted part.
+    monkeypatch.setattr(mail_folders, "MAX_GRAPH_REQUESTS", 5)
+
+    with pytest.raises(ToolError, match="cut short") as exc_info:
+        await resolve_mail_folder(FakeGraph(), "Reports")
+    assert "Inbox/Reports" in str(exc_info.value)
+
+    # Path resolution: the top-level listing is cut by the folder limit, yet
+    # the path still matches; a hidden same-named top-level folder could
+    # exist, so the match is refused rather than guessed.
+    monkeypatch.setattr(mail_folders, "MAX_GRAPH_REQUESTS", 300)
+    monkeypatch.setattr(mail_folders, "MAX_FOLDERS_LIMIT", 4)
+    with pytest.raises(ToolError, match="matched Inbox/Projects, but the folder search was cut short"):
+        await resolve_mail_folder(FakeGraph(), "Inbox/Projects")
+
+
+@pytest.mark.asyncio
+async def test_bulk_move_with_truncated_source_search_moves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mail_folders, "MAX_GRAPH_REQUESTS", 5)
+    graph = FakeGraph(messages=[{"id": "m1"}])
+    monkeypatch.setattr(mail, "get_graph", lambda _profile: graph)
+
+    with pytest.raises(ToolError, match="cut short"):
+        await mail.bulk_move_emails(
+            mail.BulkMoveEmailsInput(source_folder="Reports", destination_folder="archive")
+        )
+
+    assert all(method != "BATCH" for method, _path, _ in graph.calls)

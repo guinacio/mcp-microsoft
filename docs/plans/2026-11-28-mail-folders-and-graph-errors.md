@@ -57,7 +57,7 @@ Graph facts (Microsoft Learn, v1.0):
   - It follows `@odata.nextLink` at every level and only accepts links back to the Graph v1.0 host.
   - It returns folders in pre-order with `path`, `parent_folder_id` and `depth`.
   - It is bounded by a folder cap (default 500, max 1000), a Graph request budget (300), a maximum
-    depth (32) and a child-listing concurrency of 4.
+    depth (32) and a child-listing concurrency of 3 (Exchange allows 4 concurrent requests per mailbox).
   - Truncation is reported (`truncated`, `truncation_reason`) rather than silent.
 - `resolve_mail_folder(g, value)`: one resolver, no cache (the http-mode `GraphClient` is shared by
   every user).
@@ -73,6 +73,8 @@ Graph facts (Microsoft Learn, v1.0):
   4. **Exact display name** (one segment): matched case-insensitively against the bounded
      recursive walk.
 
+  A match found by a search that hit a bound is refused, not guessed: a same-named folder may sit in
+  the unlisted part.
   More than one match raises `ToolError` listing the candidate paths. No match raises `ToolError`,
   and says so if the walk was truncated.
 

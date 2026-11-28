@@ -22,6 +22,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Folder arguments accept paths and display names** ([#41](https://github.com/guinacio/mcp-microsoft/issues/41)). This covers `list_emails`, `search_emails`, `filter_emails`, `move_email`, `bulk_move_emails` (destination and source) and `create_folder` (parent).
   - Accepted forms are a well-known name, a folder ID, a slash path from the root (the first segment may be a well-known name, and a literal `/` is written `\/`), or an exact display name. Matching is case-insensitive.
   - An ambiguous name fails with the candidate paths, and an unknown name fails with a clear error. Neither moves anything.
+  - If the folder search hit one of its bounds, a match is refused rather than guessed.
   - Responses add `resolved_*_folder_id`.
   - A `filter_emails` page cursor is bound to the folder the name resolved to.
   - `delete_folder`, `bulk_trash_emails` and `bulk_delete_emails` are unchanged and accept only IDs and well-known names.

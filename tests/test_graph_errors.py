@@ -363,3 +363,38 @@ def test_translator_wrapping_keeps_graph_detail_and_explanation() -> None:
     rewrapped = graph_error_from(wrapped, explanation="Other explanation")
     assert str(rewrapped).startswith("Other explanation | Microsoft Graph returned HTTP 404")
     assert "Meeting transcripts" not in str(rewrapped)
+
+
+@pytest.mark.asyncio
+async def test_echoed_urls_encoded_values_path_ids_and_partial_phrases_are_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={
+                "error": {
+                    "code": "BadRequest",
+                    "message": (
+                        "Invalid URI: https://graph.microsoft.com/v1.0/me/mailFolders/"
+                        "AAMkSecretFolder1/messages?%24search=%22project+falcon+merger%22. "
+                        "Syntax error in 'FALCON MERGER'. Segment 'AAMkSecretFolder1'. "
+                        "Encoded project%20falcon%20merger."
+                    ),
+                }
+            },
+        )
+
+    err = await _raise_from(
+        monkeypatch,
+        handler,
+        lambda g: g.get(
+            "/me/mailFolders/AAMkSecretFolder1/messages",
+            params={"$search": '"project falcon merger"'},
+        ),
+    )
+
+    message = str(err).casefold()
+    for leaked in ("graph.microsoft.com", "aamksecretfolder1", "falcon", "merger", "%24search"):
+        assert leaked not in message, leaked
+    assert "badrequest" in message

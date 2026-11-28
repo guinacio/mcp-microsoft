@@ -22,6 +22,7 @@ import re
 from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 from typing import Any
+from urllib.parse import quote, quote_plus, unquote
 
 import httpx
 from fastmcp.exceptions import ToolError
@@ -186,6 +187,8 @@ _CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]+")
 _BEARER_PATTERN = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+")
 _JWT_PATTERN = re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*")
 _QUOTED_LITERAL_PATTERN = re.compile(r"'((?:[^']|'')*)'|\"((?:[^\"\\]|\\.)*)\"")
+_URL_PATTERN = re.compile(r"(?i)\bhttps?://[^\s'\"<>]+")
+_SEARCH_TOKEN_PATTERN = re.compile(r"[^\s\"'()]{4,}")
 _REDACTED = "[redacted]"
 # Request values shorter than this are not scrubbed from Graph's message:
 # redacting "1" or "id" would shred the text without protecting anything.
@@ -220,10 +223,21 @@ def _request_values(request: httpx.Request | None) -> list[str]:
         return []
     values: list[str] = []
     try:
-        for _key, raw in request.url.params.multi_items():
+        # Path segments that are identifiers (message/folder IDs, UPNs), not
+        # alphabetic Graph resource names such as "messages" or "mailFolders".
+        for segment in unquote(request.url.path).split("/"):
+            if segment and not segment.isalpha() and segment.casefold() not in {"v1.0", "beta"}:
+                values.append(segment)
+        for key, raw in request.url.params.multi_items():
             values.append(raw)
-            for single, double in _QUOTED_LITERAL_PATTERN.findall(raw):
-                values.append((single or double).replace("''", "'"))
+            phrases = [
+                (single or double).replace("''", "'")
+                for single, double in _QUOTED_LITERAL_PATTERN.findall(raw)
+            ]
+            values.extend(phrases)
+            # Graph may quote only part of a search phrase or literal.
+            for phrase in ([raw] if key.casefold() == "$search" else []) + phrases:
+                values.extend(_SEARCH_TOKEN_PATTERN.findall(phrase))
     except Exception:  # pragma: no cover - defensive; never break error mapping
         pass
     try:
@@ -235,9 +249,12 @@ def _request_values(request: httpx.Request | None) -> list[str]:
             _collect_json_strings(json.loads(content), values)
         except (ValueError, UnicodeDecodeError):
             pass
+    expanded: list[str] = []
+    for value in values:
+        expanded.extend({value, quote(value, safe=""), quote_plus(value)})
     return [
         value
-        for value in values[:_MAX_REDACTED_VALUES]
+        for value in expanded[: _MAX_REDACTED_VALUES * 3]
         if len(value) >= _MIN_REDACTED_VALUE_LENGTH
     ]
 
@@ -245,10 +262,12 @@ def _request_values(request: httpx.Request | None) -> list[str]:
 def _sanitize_graph_message(message: str, request: httpx.Request | None) -> str:
     text = _BEARER_PATTERN.sub(f"Bearer {_REDACTED}", message)
     text = _JWT_PATTERN.sub(_REDACTED, text)
+    # Graph sometimes quotes the request URI; never pass a URL through.
+    text = _URL_PATTERN.sub(_REDACTED, text)
     # Longest first so a value that contains a shorter one is removed whole.
     for value in sorted(set(_request_values(request)), key=len, reverse=True):
-        if len(value) <= len(text) and value in text:
-            text = text.replace(value, _REDACTED)
+        if len(value) <= len(text):
+            text = re.sub(re.escape(value), _REDACTED, text, flags=re.IGNORECASE)
     return _single_line(text, _GRAPH_MESSAGE_MAX_LENGTH)
 
 

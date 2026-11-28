@@ -80,7 +80,9 @@ DEFAULT_MAX_FOLDERS = 500
 MAX_FOLDERS_LIMIT = 1_000
 MAX_FOLDER_DEPTH = 32
 MAX_GRAPH_REQUESTS = 300
-_CHILD_LISTING_CONCURRENCY = 4
+# Exchange allows 4 concurrent requests per app per mailbox; leave headroom
+# for the caller's other in-flight calls.
+_CHILD_LISTING_CONCURRENCY = 3
 _MAX_LISTED_CANDIDATES = 10
 _MAX_REFERENCE_LENGTH = 2_048
 
@@ -387,6 +389,21 @@ def _ambiguous(reference: str, paths: list[str]) -> ToolError:
     )
 
 
+def _incomplete(reference: str, paths: list[str], truncated: str) -> ToolError:
+    """A match was found, but the search did not see every folder.
+
+    Returning the one match would be a guess: a same-named folder may sit in
+    the part that was not listed, and a move would then act on the wrong
+    folder. Fail closed and ask for an unambiguous reference instead.
+    """
+    shown = "; ".join(sorted(paths)[:_MAX_LISTED_CANDIDATES])
+    return ToolError(
+        f"Folder {reference!r} matched {shown}, but the folder search was cut short "
+        f"({truncated}), so other folders with the same name may exist. Pass the "
+        "folder ID from list_folders, or a full path, instead."
+    )
+
+
 def _not_found(reference: str, detail: str, truncated: str | None) -> ToolError:
     message = f"No mail folder matches {reference!r}: {detail}."
     if truncated:
@@ -457,6 +474,8 @@ async def _resolve_path(
 
     if len(candidates) > 1:
         raise _ambiguous(reference, [node.path for node in candidates.values()])
+    if truncation is not None:
+        raise _incomplete(reference, [node.path for node in candidates.values()], truncation)
     match = next(iter(candidates.values()))
     return ResolvedMailFolder(reference=reference, folder_id=match.id, kind="path", path=match.path)
 
@@ -472,6 +491,8 @@ async def _resolve_display_name(g: Any, reference: str, name: str) -> ResolvedMa
         raise _not_found(reference, "no folder has that name", walk.truncation_reason)
     if len(matches) > 1:
         raise _ambiguous(reference, [node.path for node in matches])
+    if walk.truncation_reason is not None:
+        raise _incomplete(reference, [node.path for node in matches], walk.truncation_reason)
     match = matches[0]
     return ResolvedMailFolder(
         reference=reference, folder_id=match.id, kind="display_name", path=match.path
