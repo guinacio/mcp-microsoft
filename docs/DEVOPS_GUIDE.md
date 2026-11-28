@@ -614,7 +614,7 @@ http mode.
 | **Feature flags** | Env or corporate auto-detect | Env **only** (explicit). |
 | **Deletion kill-switch** | Works | Works identically. |
 | **Rate limiting / audit logging** | None (single local caller) | On by default. |
-| **Error details in responses** | Full | Masked (`mask_error_details=True`). |
+| **Error details in responses** | Full | Masked (`mask_error_details=True`), except Microsoft Graph error responses: status, Graph code/message and request IDs are returned (never the URL, query, body or tokens). |
 | **File-upload app** ([§6.8](#68-file-uploads)) | Off (local users have `local_path`) | **On by default** — adds a drag-drop UI plus 3 model-visible tools (`file_manager`, `list_files`, `read_file`). |
 
 The 87 vs 95 delta is exactly the **5 profile-management tools** plus the **3 local-disk download

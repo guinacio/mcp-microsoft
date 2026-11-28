@@ -7,6 +7,29 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **Graph errors are readable in every tool, including http mode** ([#42](https://github.com/guinacio/mcp-microsoft/issues/42)). A 400 or 404 from Graph, exhausted 429/503 retries, and large-upload failures used to reach remote callers as a bare `Error calling tool 'x'`. Every non-2xx Graph response now raises `GraphRequestError`, which is both a `ToolError` and an `httpx.HTTPStatusError`. Its message carries the HTTP status, Graph's error code and message, and `request-id`/`client-request-id`, for example `Microsoft Graph returned HTTP 404 (Not Found): ErrorItemNotFound — The specified object was not found in the store. [request-id: ...]`.
+  - The message no longer contains the request URL (it used to, including `$search`/`$filter` values), in any mode and for 401/403 too. Request values or tokens that Graph echoes in its message are redacted.
+  - 401/403 keep their hints. `GraphAuthorizationError` is now a subclass of `GraphRequestError`.
+  - Teams meeting-artifact errors keep their explanation and add the Graph detail.
+  - Exceptions that are not Graph responses stay masked.
+- **`list_folders(include_child_folders=true)` lists the whole folder tree** ([#41](https://github.com/guinacio/mcp-microsoft/issues/41)). It used to go only one level down and ignored `@odata.nextLink`. Every level is now paginated, including the top-level listing.
+  - Each folder gains `path` (such as `Inbox/Projects/2026`), `parent_folder_id` and `depth`.
+  - The walk is bounded by a new `max_folders` argument (default 500, max 1,000), 300 Graph requests and 32 levels. `truncated` and `truncation_reason` say when it stopped early.
+- **Folder arguments accept paths and display names** ([#41](https://github.com/guinacio/mcp-microsoft/issues/41)). This covers `list_emails`, `search_emails`, `filter_emails`, `move_email`, `bulk_move_emails` (destination and source) and `create_folder` (parent).
+  - Accepted forms are a well-known name, a folder ID, a slash path from the root (the first segment may be a well-known name, and a literal `/` is written `\/`), or an exact display name. Matching is case-insensitive.
+  - An ambiguous name fails with the candidate paths, and an unknown name fails with a clear error. Neither moves anything.
+  - Responses add `resolved_*_folder_id`.
+  - A `filter_emails` page cursor is bound to the folder the name resolved to.
+  - `delete_folder`, `bulk_trash_emails` and `bulk_delete_emails` are unchanged and accept only IDs and well-known names.
+
+### Added
+
+- `parent_folder_id` on message summaries from `list_emails`, `search_emails` and `filter_emails`, including recipient search ([#41](https://github.com/guinacio/mcp-microsoft/issues/41)).
+
 ## [0.11.0] — 2026-10-18
 
 ### Changed
