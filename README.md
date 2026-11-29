@@ -220,7 +220,7 @@ Or run the image directly (e.g. for Kubernetes manifests, point your Deployment 
 docker run --rm -p 8000:8000 --env-file .env ghcr.io/guinacio/mcp-microsoft:latest
 ```
 
-Pin a version tag (`:0.11.0`) for production; `latest` tracks the newest release. To build locally instead, uncomment `build: .` in `docker-compose.yml` or `docker build -t mcp-microsoft .`.
+Pin a version tag (`:0.12.0`) for production; `latest` tracks the newest release. To build locally instead, uncomment `build: .` in `docker-compose.yml` or `docker build -t mcp-microsoft .`.
 
 Release images (after v0.10.0) carry a signed SLSA build-provenance attestation, verifiable with the GitHub CLI:
 

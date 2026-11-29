@@ -7,7 +7,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [Unreleased]
+## [0.12.0] — 2026-11-29
 
 ### Changed
 
@@ -34,6 +34,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Caller IDs can no longer re-route a Graph request.** Every request path, and every `$batch` item URL, that contains a `.` or `..` segment (also percent-encoded or separated by `\`) is refused before anything is sent. Before this, `delete_email(message_id="../mailFolders/<id>")` was normalised to the folder-level `permanentDelete` and could destroy a whole folder without confirmation; `trash_email`, `move_email` and other ID-taking tools had the same shape.
 - The `httpx` and `httpcore` loggers never go below WARNING, whatever `MCP_LOG_LEVEL` says. httpx logs every request URL at INFO (the http-mode default level), and Graph URLs carry tool arguments (search terms, addresses, message IDs) and, for upload sessions, a pre-authentication token.
+- **Dependency refresh clears the dependency-audit advisories** ([#43](https://github.com/guinacio/mcp-microsoft/pull/43), fixes [#39](https://github.com/guinacio/mcp-microsoft/issues/39)). The lock moves aiohttp, authlib, certifi, dnspython, fastmcp (4.1.0 → 4.1.8), joserfc and opentelemetry-api to fixed versions. The floors rise to `fastmcp[azure,apps]>=4.1.8,<5` and `aiohttp>=3.14.4,<4`. The unused `keyring` dependency is gone.
 
 ### Added
 
