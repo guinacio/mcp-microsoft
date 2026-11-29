@@ -43,7 +43,9 @@ from mcp_microsoft.common.confirmation import (
 )
 from mcp_microsoft.common.mail_folders import (
     FOLDER_REFERENCE_DESCRIPTION,
+    DESTRUCTIVE_FOLDER_DESCRIPTION,
     ResolvedMailFolder,
+    require_destructive_folder_reference,
     resolve_mail_folder,
     resolve_optional_mail_folder,
     safe_folder_path_segment,
@@ -92,7 +94,7 @@ from mcp_microsoft.graph_types import (
     GraphSender,
     parse_graph_collection,
 )
-from mcp_microsoft.graph import get_graph
+from mcp_microsoft.graph import GraphRequestError, get_graph, sanitize_batch_error_message
 
 # ---------------------------------------------------------------------------
 # Confirmation helpers
@@ -338,14 +340,23 @@ class BulkMoveEmailsInput(ToolRequestModel):
 
 class BulkTrashEmailsInput(ToolRequestModel):
     message_ids: list[str] | None = None
-    folder: str | None = None
+    folder: str | None = Field(
+        default=None,
+        description=f"Trash every message in this folder instead of passing message_ids. {DESTRUCTIVE_FOLDER_DESCRIPTION}",
+    )
     profile: str | None = None
     confirm: bool = False
 
 
 class BulkDeleteEmailsInput(ToolRequestModel):
     message_ids: list[str] | None = None
-    folder: str | None = None
+    folder: str | None = Field(
+        default=None,
+        description=(
+            "Permanently delete every message in this folder instead of passing message_ids. "
+            f"{DESTRUCTIVE_FOLDER_DESCRIPTION}"
+        ),
+    )
     profile: str | None = None
     confirm: bool = False
 
@@ -1512,15 +1523,30 @@ def _build_batch_requests(
     return plan
 
 
-def _parse_batch_error(resp: _BatchResponseEntry) -> tuple[str | None, str]:
-    """Extract error code and message from a batch response item."""
+def _parse_batch_error(
+    resp: _BatchResponseEntry, request: _BatchRequestEntry | None = None
+) -> tuple[str | None, str]:
+    """Extract error code and caller-safe message from a batch response item.
+
+    Graph's message goes through the same sanitizer as direct requests
+    (graph.py owns it): the item's URL, IDs, body values, addresses and tokens
+    are removed.
+    """
     status = resp.status
     if not isinstance(resp.body, dict):
         return None, f"HTTP {status}"
     body = _BatchResponseBody.model_validate(resp.body)
     if body.error is None:
         return None, f"HTTP {status}"
-    return body.error.code, body.error.message or f"HTTP {status}"
+    message = None
+    if body.error.message:
+        message = sanitize_batch_error_message(
+            body.error.message,
+            method=request.method if request is not None else "GET",
+            url=request.url if request is not None else "",
+            body=request.body if request is not None else None,
+        )
+    return body.error.code, message or f"HTTP {status}"
 
 
 async def _execute_batch(
@@ -1542,13 +1568,23 @@ async def _execute_batch(
         responses = await g.batch([request.model_dump(exclude_none=True) for request in plan.requests])
     except Exception as exc:
         # The entire batch call failed — record a failure for every request.
+        # GraphRequestError text is already caller-safe; any other exception
+        # (token acquisition, transport) is reported by type only, because this
+        # success-shaped response bypasses http-mode error masking.
+        if isinstance(exc, GraphRequestError):
+            error_text = str(exc)
+            status = exc.status_code
+        else:
+            error_text = f"Batch request failed ({type(exc).__name__})."
+            status = 0
         for req in plan.requests:
             mid = plan.message_ids_by_batch_id.get(req.id, req.id)
             result.failures.append(BulkEmailFailure(
-                message_id=mid, status=0, error=str(exc),
+                message_id=mid, status=status, error=error_text,
             ))
         return result
 
+    requests_by_id = {request.id: request for request in plan.requests}
     seen_ids: set[str] = set()
     for raw_response in responses:
         resp = _BatchResponseEntry.model_validate(raw_response)
@@ -1564,7 +1600,7 @@ async def _execute_batch(
                 if parsed_message is not None:
                     result.response_messages[mid] = parsed_message
         else:
-            code, error_msg = _parse_batch_error(resp)
+            code, error_msg = _parse_batch_error(resp, requests_by_id.get(batch_id))
             result.failures.append(BulkEmailFailure(
                 message_id=mid, status=status, code=code, error=error_msg,
             ))
@@ -1769,11 +1805,16 @@ async def bulk_trash_emails(
     Returns:
         Summary with success/failure counts, new message IDs, and failure details.
     """
+    folder_segment = (
+        require_destructive_folder_reference(params.folder, argument="folder")
+        if params.folder and not params.message_ids
+        else None
+    )
     g = get_graph(params.profile)
     message_ids = params.message_ids
 
-    if params.folder and not message_ids:
-        message_ids = await _collect_folder_message_ids(g, params.folder)
+    if folder_segment is not None:
+        message_ids = await _collect_folder_message_ids(g, folder_segment)
 
     if not message_ids:
         return BulkTrashEmailsResponse(success=True, action="bulk_trash", total=0, succeeded=0, failed=0)
@@ -1861,11 +1902,16 @@ async def bulk_delete_emails(
     Returns:
         Summary with success/failure counts and failure details.
     """
+    folder_segment = (
+        require_destructive_folder_reference(params.folder, argument="folder")
+        if params.folder and not params.message_ids
+        else None
+    )
     g = get_graph(params.profile)
     message_ids = params.message_ids
 
-    if params.folder and not message_ids:
-        message_ids = await _collect_folder_message_ids(g, params.folder)
+    if folder_segment is not None:
+        message_ids = await _collect_folder_message_ids(g, folder_segment)
 
     if not message_ids:
         return BulkDeleteEmailsResponse(success=True, action="bulk_permanent_delete", total=0, succeeded=0, failed=0, irreversible=True)

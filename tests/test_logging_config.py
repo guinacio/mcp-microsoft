@@ -63,3 +63,23 @@ def test_invalid_mcp_log_level_falls_back_to_transport_default(
     monkeypatch.setenv("MCP_LOG_LEVEL", "bogus")
     _configure_logging(AppConfig(transport="http"))
     assert logging.getLogger().level == logging.INFO
+
+
+@pytest.mark.parametrize("env_level", [None, "debug", "INFO"])
+def test_httpx_request_urls_never_reach_logs(
+    monkeypatch: pytest.MonkeyPatch, restore_root_logger, env_level: str | None
+) -> None:
+    """httpx logs every request URL at INFO; Graph URLs carry tool arguments."""
+    if env_level is None:
+        monkeypatch.delenv("MCP_LOG_LEVEL", raising=False)
+    else:
+        monkeypatch.setenv("MCP_LOG_LEVEL", env_level)
+    saved = {name: logging.getLogger(name).level for name in ("httpx", "httpcore")}
+    try:
+        _configure_logging(AppConfig(transport="http"))
+        for name in ("httpx", "httpcore"):
+            assert not logging.getLogger(name).isEnabledFor(logging.INFO), name
+            assert logging.getLogger(name).isEnabledFor(logging.WARNING), name
+    finally:
+        for name, level in saved.items():
+            logging.getLogger(name).setLevel(level)

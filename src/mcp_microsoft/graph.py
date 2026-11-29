@@ -184,15 +184,32 @@ _GRAPH_CODE_MAX_LENGTH = 120
 _GRAPH_MESSAGE_MAX_LENGTH = 1_000
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]+")
-_BEARER_PATTERN = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+")
-_JWT_PATTERN = re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*")
+# No leading word boundary: a token glued to other text ("Bearer%20eyJ...",
+# "access_token_eyJ...") must still be caught.
+_BEARER_PATTERN = re.compile(r"(?i)bearer(?:\s+|%20|\+)[A-Za-z0-9._~+/=%-]+")
+_JWT_PATTERN = re.compile(r"eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*")
+# Any email address (or UPN), plain or URL-encoded. Graph names recipients in
+# its messages even when the address was never in this request (a stored
+# draft's recipient, for example), so addresses are removed by shape, not only
+# when they match something we sent.
+_EMAIL_PATTERN = re.compile(
+    r"[A-Za-z0-9._%+-]+(?:@|%40)"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+"
+)
 _QUOTED_LITERAL_PATTERN = re.compile(r"'((?:[^']|'')*)'|\"((?:[^\"\\]|\\.)*)\"")
 _URL_PATTERN = re.compile(r"(?i)\bhttps?://[^\s'\"<>]+")
-_SEARCH_TOKEN_PATTERN = re.compile(r"[^\s\"'()]{4,}")
+# ":" splits KQL property restrictions such as "to:alice@contoso.com".
+_SEARCH_TOKEN_PATTERN = re.compile(r"[^\s\"'():]{4,}")
+# Pieces of a Graph-relative URL carried inside a JSON body ($batch "url").
+_URL_PART_SEPARATORS = re.compile(r"[/?&=]")
+_WORD_VALUE = re.compile(r"^\w+$")
 _REDACTED = "[redacted]"
 # Request values shorter than this are not scrubbed from Graph's message:
 # redacting "1" or "id" would shred the text without protecting anything.
 _MIN_REDACTED_VALUE_LENGTH = 3
+# Short single-word values ("text", "POST", "100") are only redacted as whole
+# words, so they do not cut pieces out of Graph's own wording ("context").
+_WHOLE_WORD_MAX_LENGTH = 8
 _MAX_REDACTED_VALUES = 200
 _MAX_SCANNED_BODY_BYTES = 256 * 1024
 
@@ -217,38 +234,66 @@ def _collect_json_strings(value: Any, out: list[str]) -> None:
             _collect_json_strings(item, out)
 
 
+def _add_with_literals(raw: str, values: list[str], *, tokens: bool) -> None:
+    """Add *raw*, its quoted literals and (optionally) their word tokens."""
+    values.append(raw)
+    phrases = [
+        (single or double).replace("''", "'")
+        for single, double in _QUOTED_LITERAL_PATTERN.findall(raw)
+    ]
+    values.extend(phrases)
+    # Graph may quote only part of a search phrase or literal.
+    for phrase in ([raw] if tokens else []) + phrases:
+        values.extend(_SEARCH_TOKEN_PATTERN.findall(phrase))
+
+
+def _add_path_segments(path: str, values: list[str]) -> None:
+    # Path segments that are identifiers (message/folder IDs, UPNs) or carry
+    # literals (drive "search(q='...')"), not alphabetic Graph resource names
+    # such as "messages" or "mailFolders".
+    for segment in unquote(path).split("/"):
+        if segment and not segment.isalpha() and segment.casefold() not in {"v1.0", "beta"}:
+            _add_with_literals(segment, values, tokens=False)
+
+
+def _is_json_request(request: httpx.Request) -> bool:
+    content_type = request.headers.get("content-type", "")
+    return "json" in content_type.casefold()
+
+
 def _request_values(request: httpx.Request | None) -> list[str]:
     """Values the caller sent that Graph might echo back in its message."""
     if request is None:
         return []
     values: list[str] = []
     try:
-        # Path segments that are identifiers (message/folder IDs, UPNs), not
-        # alphabetic Graph resource names such as "messages" or "mailFolders".
-        for segment in unquote(request.url.path).split("/"):
-            if segment and not segment.isalpha() and segment.casefold() not in {"v1.0", "beta"}:
-                values.append(segment)
+        authorization = request.headers.get("authorization", "")
+        _, _, token = authorization.partition(" ")
+        if token.strip():
+            values.append(token.strip())
+        _add_path_segments(request.url.path, values)
         for key, raw in request.url.params.multi_items():
-            values.append(raw)
-            phrases = [
-                (single or double).replace("''", "'")
-                for single, double in _QUOTED_LITERAL_PATTERN.findall(raw)
-            ]
-            values.extend(phrases)
-            # Graph may quote only part of a search phrase or literal.
-            for phrase in ([raw] if key.casefold() == "$search" else []) + phrases:
-                values.extend(_SEARCH_TOKEN_PATTERN.findall(phrase))
+            _add_with_literals(raw, values, tokens=key.casefold() == "$search")
     except Exception:  # pragma: no cover - defensive; never break error mapping
         pass
     try:
         content = request.content
     except httpx.RequestNotRead:  # streamed body: nothing buffered to scan
         content = b""
-    if content and len(content) <= _MAX_SCANNED_BODY_BYTES:
+    if content and len(content) <= _MAX_SCANNED_BODY_BYTES and _is_json_request(request):
+        strings: list[str] = []
         try:
-            _collect_json_strings(json.loads(content), values)
-        except (ValueError, UnicodeDecodeError):
-            pass
+            _collect_json_strings(json.loads(content), strings)
+        except Exception:  # malformed, or nested deep enough to hit RecursionError
+            strings = []
+        for value in strings:
+            values.append(value)
+            if "/" in value or "?" in value:
+                # A Graph-relative URL inside the body ($batch "url"): its IDs
+                # and query values are request values too.
+                for part in _URL_PART_SEPARATORS.split(unquote(value)):
+                    if part and not part.isalpha():
+                        _add_with_literals(part, values, tokens=False)
     expanded: list[str] = []
     for value in values:
         expanded.extend({value, quote(value, safe=""), quote_plus(value)})
@@ -264,11 +309,48 @@ def _sanitize_graph_message(message: str, request: httpx.Request | None) -> str:
     text = _JWT_PATTERN.sub(_REDACTED, text)
     # Graph sometimes quotes the request URI; never pass a URL through.
     text = _URL_PATTERN.sub(_REDACTED, text)
+    text = _EMAIL_PATTERN.sub(_REDACTED, text)
     # Longest first so a value that contains a shorter one is removed whole.
     for value in sorted(set(_request_values(request)), key=len, reverse=True):
-        if len(value) <= len(text):
-            text = re.sub(re.escape(value), _REDACTED, text, flags=re.IGNORECASE)
+        if len(value) > len(text):
+            continue
+        pattern = re.escape(value)
+        if len(value) <= _WHOLE_WORD_MAX_LENGTH and _WORD_VALUE.fullmatch(value):
+            pattern = rf"(?<!\w){pattern}(?!\w)"
+        text = re.sub(pattern, _REDACTED, text, flags=re.IGNORECASE)
     return _single_line(text, _GRAPH_MESSAGE_MAX_LENGTH)
+
+
+def _safe_graph_message(message: str, request: httpx.Request | None) -> str | None:
+    """Sanitize Graph's message; if sanitizing itself fails, drop the message."""
+    try:
+        return _sanitize_graph_message(message, request) or None
+    except Exception:  # fail closed: no message is better than an unscrubbed one
+        return None
+
+
+def sanitize_batch_error_message(
+    message: str,
+    *,
+    method: str,
+    url: str,
+    body: Any = None,
+) -> str | None:
+    """Caller-safe text for one ``$batch`` item's Graph error message.
+
+    *url* is the item's Graph-relative URL and *body* its JSON body; both are
+    scrubbed from the message exactly as for a direct request. Returns None if
+    nothing safe is left.
+    """
+    try:
+        request = httpx.Request(
+            method or "GET",
+            f"{GRAPH_BASE}{url}" if url.startswith("/") else GRAPH_BASE,
+            json=body,
+        )
+    except Exception:
+        request = None
+    return _safe_graph_message(message, request)
 
 
 def _safe_request_id(*candidates: Any) -> str | None:
@@ -358,7 +440,7 @@ def graph_error_from_response(
         if isinstance(error.get("code"), str) and error["code"].strip():
             graph_code = _single_line(error["code"], _GRAPH_CODE_MAX_LENGTH)
         if isinstance(error.get("message"), str) and error["message"].strip():
-            graph_message = _sanitize_graph_message(error["message"], request) or None
+            graph_message = _safe_graph_message(error["message"], request)
         raw_inner = error.get("innerError") or error.get("innererror")
         if isinstance(raw_inner, dict):
             inner = raw_inner

@@ -13,6 +13,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Graph errors are readable in every tool, including http mode** ([#42](https://github.com/guinacio/mcp-microsoft/issues/42)). A 400 or 404 from Graph, exhausted 429/503 retries, and large-upload failures used to reach remote callers as a bare `Error calling tool 'x'`. Every non-2xx Graph response now raises `GraphRequestError`, which is both a `ToolError` and an `httpx.HTTPStatusError`. Its message carries the HTTP status, Graph's error code and message, and `request-id`/`client-request-id`, for example `Microsoft Graph returned HTTP 404 (Not Found): ErrorItemNotFound — The specified object was not found in the store. [request-id: ...]`.
   - The message no longer contains the request URL (it used to, including `$search`/`$filter` values), in any mode and for 401/403 too. Request values or tokens that Graph echoes in its message are redacted.
+  - Email addresses are removed from Graph's message by shape, including addresses that were never in the request (such as a stored draft's recipient). Quoted literals in URL paths, KQL `property:value` terms, and IDs inside `$batch` sub-request URLs are redacted too. Tokens are caught even when glued to other text, and the request's own access token is always redacted. If sanitizing fails, Graph's message is dropped rather than passed through.
+  - Per-item `$batch` errors in `bulk_move_emails`, `bulk_trash_emails` and `bulk_delete_emails` go through the same sanitizer. A batch call that fails for a non-Graph reason reports only the exception type.
   - 401/403 keep their hints. `GraphAuthorizationError` is now a subclass of `GraphRequestError`.
   - Teams meeting-artifact errors keep their explanation and add the Graph detail.
   - Exceptions that are not Graph responses stay masked.
@@ -25,7 +27,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - If the folder search hit one of its bounds, a match is refused rather than guessed.
   - Responses add `resolved_*_folder_id`.
   - A `filter_emails` page cursor is bound to the folder the name resolved to.
-  - `delete_folder`, `bulk_trash_emails` and `bulk_delete_emails` are unchanged and accept only IDs and well-known names.
+  - A well-known name always means that system folder, even when a custom folder has the same display name; address such a folder by path or ID.
+  - `delete_folder`, `bulk_trash_emails` and `bulk_delete_emails` never resolve names or paths. They now reject, before any Graph call, values that could alter the request path (`..`, `/`, `?`, `#`, `%`). Before this, `bulk_delete_emails(folder="..")` addressed the whole mailbox.
+
+### Security
+
+- The `httpx` and `httpcore` loggers never go below WARNING, whatever `MCP_LOG_LEVEL` says. httpx logs every request URL at INFO (the http-mode default level), and Graph URLs carry tool arguments (search terms, addresses, message IDs) and, for upload sessions, a pre-authentication token.
 
 ### Added
 

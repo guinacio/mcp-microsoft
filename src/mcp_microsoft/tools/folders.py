@@ -17,6 +17,7 @@ from mcp_microsoft.common.mail_folders import (
     DEFAULT_MAX_FOLDERS,
     FOLDER_REFERENCE_DESCRIPTION,
     MAX_FOLDERS_LIMIT,
+    require_destructive_folder_reference,
     resolve_optional_mail_folder,
     safe_folder_path_segment,
     walk_mail_folders,
@@ -70,7 +71,12 @@ class CreateFolderInput(ToolRequestModel):
 
 
 class DeleteFolderInput(ToolRequestModel):
-    folder_id: str
+    folder_id: str = Field(
+        description=(
+            "Opaque Graph folder ID from list_folders. Display names and paths are not "
+            "resolved for this destructive operation."
+        ),
+    )
     profile: str | None = None
 
 
@@ -210,8 +216,9 @@ async def delete_folder(params: DeleteFolderInput) -> DeleteFolderResponse:
     Returns:
         Structured delete confirmation.
     """
+    folder_segment = require_destructive_folder_reference(params.folder_id, argument="folder_id")
     g = get_graph(params.profile)
-    await g.delete(f"/me/mailFolders/{params.folder_id}")
+    await g.delete(f"/me/mailFolders/{folder_segment}")
     return DeleteFolderResponse(
         success=True,
         action="delete_folder",

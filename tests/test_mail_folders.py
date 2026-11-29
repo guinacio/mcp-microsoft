@@ -793,3 +793,135 @@ async def test_bulk_move_with_truncated_source_search_moves_nothing(
         )
 
     assert all(method != "BATCH" for method, _path, _ in graph.calls)
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups: destructive folder arguments and batch error text
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("folder", ["..", "../messages", "Inbox/Projects", "a?b", "x%2F..", "a#b"])
+@pytest.mark.parametrize("tool", ["bulk_trash_emails", "bulk_delete_emails"])
+async def test_destructive_bulk_folder_rejects_path_altering_values_before_any_call(
+    monkeypatch: pytest.MonkeyPatch, tool: str, folder: str
+) -> None:
+    graph = FakeGraph(messages=[{"id": "m1"}])
+    monkeypatch.setattr(mail, "get_graph", lambda _profile: graph)
+    model = mail.BulkTrashEmailsInput if tool == "bulk_trash_emails" else mail.BulkDeleteEmailsInput
+
+    with pytest.raises(ToolError, match="do not resolve folder names or paths"):
+        await getattr(mail, tool)(model(folder=folder, confirm=True))
+
+    assert graph.calls == []
+
+
+@pytest.mark.asyncio
+async def test_destructive_bulk_folder_accepts_well_known_names_and_ids_unresolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    graph = FakeGraph(messages=[{"id": "m1"}])
+    monkeypatch.setattr(mail, "get_graph", lambda _profile: graph)
+
+    async def granted(**_kwargs):
+        from mcp_microsoft.common.confirmation import ConfirmationGranted
+
+        return ConfirmationGranted()
+
+    monkeypatch.setattr(mail, "_bulk_confirmation", granted)
+
+    await mail.bulk_trash_emails(mail.BulkTrashEmailsInput(folder="JunkEmail", confirm=True))
+    await mail.bulk_trash_emails(mail.BulkTrashEmailsInput(folder=LONG_ID, confirm=True))
+
+    message_paths = [path for path in graph.paths() if path.endswith("/messages")]
+    assert message_paths == [
+        "/me/mailFolders/junkemail/messages",
+        f"/me/mailFolders/{LONG_ID}/messages",
+    ]
+    # No folder listing: destructive tools never resolve names.
+    assert not any(path.endswith("/childFolders") or path == "/me/mailFolders" for path in graph.paths())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("folder_id", ["..", "../../me", "Inbox/Projects", "id?x=1"])
+async def test_delete_folder_rejects_path_altering_ids(
+    monkeypatch: pytest.MonkeyPatch, folder_id: str
+) -> None:
+    class RecordingGraph:
+        calls: list[str] = []
+
+        async def delete(self, path: str) -> None:
+            self.calls.append(path)
+
+    graph = RecordingGraph()
+    monkeypatch.setattr(folders, "get_graph", lambda _profile: graph)
+
+    with pytest.raises(ToolError, match="do not resolve folder names or paths"):
+        await folders.delete_folder(folders.DeleteFolderInput(folder_id=folder_id))
+    assert graph.calls == []
+
+
+@pytest.mark.asyncio
+async def test_bulk_move_batch_item_errors_are_sanitized(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FailingBatchGraph(FakeGraph):
+        async def batch(self, requests: list[dict]):
+            self.calls.append(("BATCH", "/$batch", requests))
+            return [
+                {
+                    "id": request["id"],
+                    "status": 404,
+                    "body": {
+                        "error": {
+                            "code": "ErrorItemNotFound",
+                            "message": (
+                                f"Message {request['url'].split('/')[3]} for owner@contoso.com "
+                                "was not found."
+                            ),
+                        }
+                    },
+                }
+                for request in requests
+            ]
+
+    graph = FailingBatchGraph()
+    monkeypatch.setattr(mail, "get_graph", lambda _profile: graph)
+
+    result = await mail.bulk_move_emails(
+        mail.BulkMoveEmailsInput(message_ids=["AAMkSecretMessage1"], destination_folder="archive")
+    )
+
+    failure = result.failures[0]
+    assert failure.code == "ErrorItemNotFound"
+    assert "AAMkSecretMessage1" not in failure.error
+    assert "owner@contoso.com" not in failure.error
+    assert "was not found" in failure.error
+
+
+@pytest.mark.asyncio
+async def test_non_graph_batch_exception_text_is_not_returned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class BrokenBatchGraph(FakeGraph):
+        async def batch(self, requests: list[dict]):
+            raise RuntimeError("token cache at C:/secret/path for someone@contoso.com")
+
+    graph = BrokenBatchGraph()
+    monkeypatch.setattr(mail, "get_graph", lambda _profile: graph)
+
+    result = await mail.bulk_move_emails(
+        mail.BulkMoveEmailsInput(message_ids=["m1"], destination_folder="archive")
+    )
+
+    assert result.failures[0].error == "Batch request failed (RuntimeError)."
+
+
+@pytest.mark.asyncio
+async def test_destructive_and_reference_descriptions_state_their_rules() -> None:
+    tools = await _tools()
+
+    for name in ("bulk_trash_emails", "bulk_delete_emails"):
+        description = tools[name].parameters["properties"]["folder"]["description"]
+        assert "never resolve folder names or paths" in description, name
+    assert "not resolved" in tools["delete_folder"].parameters["properties"]["folder_id"]["description"]
+    move = tools["move_email"].parameters["properties"]["destination_folder"]["description"]
+    assert "well-known name always means that system folder" in move

@@ -398,3 +398,191 @@ async def test_echoed_urls_encoded_values_path_ids_and_partial_phrases_are_redac
     for leaked in ("graph.microsoft.com", "aamksecretfolder1", "falcon", "merger", "%24search"):
         assert leaked not in message, leaked
     assert "badrequest" in message
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups: sanitizer coverage and robustness
+# ---------------------------------------------------------------------------
+
+
+def _graph_400(message: str):
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"code": "BadRequest", "message": message}})
+
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_deeply_nested_json_body_still_maps_to_a_graph_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A body nested past the recursion limit must not break error mapping."""
+    depth = 20_000
+    nested = ("[" * depth + "]" * depth).encode()
+
+    err = await _raise_from(
+        monkeypatch,
+        _graph_400("Body rejected."),
+        lambda g: g.put("/me/drive/root:/nested.json:/content", nested, "application/json"),
+    )
+
+    assert "HTTP 400" in str(err)
+    assert "BadRequest" in str(err)
+
+
+@pytest.mark.asyncio
+async def test_email_addresses_are_redacted_even_when_not_in_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored draft's recipient is never in the request, but must not leak."""
+    err = await _raise_from(
+        monkeypatch,
+        _graph_400(
+            "Recipient 'stored.recipient@contoso.com' is not resolved; "
+            "also other%40contoso.com and UPPER.Case@Sub.Contoso.COM."
+        ),
+        lambda g: g.post("/me/messages/AAMkDraftId1/send"),
+    )
+
+    message = str(err).casefold()
+    for leaked in ("stored.recipient", "contoso", "other%40", "upper.case"):
+        assert leaked not in message, leaked
+    assert "is not resolved" in message
+
+
+@pytest.mark.asyncio
+async def test_kql_property_restriction_values_are_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    err = await _raise_from(
+        monkeypatch,
+        _graph_400("Cannot search for 'alice-mailbox' near subject:acquisition."),
+        lambda g: g.get(
+            "/me/messages", params={"$search": '"to:alice-mailbox subject:acquisition"'}
+        ),
+    )
+
+    message = str(err).casefold()
+    assert "alice-mailbox" not in message
+    assert "acquisition" not in message
+
+
+@pytest.mark.asyncio
+async def test_quoted_literals_in_path_segments_are_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    err = await _raise_from(
+        monkeypatch,
+        _graph_400("The search phrase 'secret plans' is invalid."),
+        lambda g: g.get("/me/drive/root/search(q='secret plans')"),
+    )
+
+    assert "secret plans" not in str(err)
+    assert "search phrase" in str(err)
+
+
+@pytest.mark.asyncio
+async def test_ids_inside_batch_body_urls_are_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
+    err = await _raise_from(
+        monkeypatch,
+        _graph_400("Item AAMkBatchMessage42 could not be processed."),
+        lambda g: g.post(
+            "/$batch",
+            json={
+                "requests": [
+                    {"id": "1", "method": "POST", "url": "/me/messages/AAMkBatchMessage42/move"}
+                ]
+            },
+        ),
+    )
+
+    assert "AAMkBatchMessage42" not in str(err)
+
+
+@pytest.mark.asyncio
+async def test_tokens_glued_to_other_text_and_the_request_token_are_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opaque = "EwBopaqueConsumerToken0123456789"
+
+    class _OpaqueProvider:
+        async def get_access_token(self) -> str:
+            return opaque
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            401,
+            json={
+                "error": {
+                    "code": "InvalidAuthenticationToken",
+                    "message": (
+                        f"Header Bearer%20{_TOKEN} and access_token_{_TOKEN} "
+                        f"and raw {opaque} rejected."
+                    ),
+                }
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=5.0)
+    monkeypatch.setattr(graph_module, "_request_client", client)
+    g = GraphClient(token_provider=_OpaqueProvider())
+    try:
+        with pytest.raises(GraphRequestError) as exc_info:
+            await g.get("/me/messages")
+    finally:
+        await client.aclose()
+
+    message = str(exc_info.value)
+    assert "eyJ" not in message
+    assert opaque not in message
+    assert "InvalidAuthenticationToken" in message
+
+
+@pytest.mark.asyncio
+async def test_short_body_values_do_not_cut_pieces_out_of_graph_wording(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    err = await _raise_from(
+        monkeypatch,
+        _graph_400("The context is invalid for text content."),
+        lambda g: g.post("/me/messages", json={"body": {"contentType": "text", "content": "hi"}}),
+    )
+
+    message = str(err)
+    assert "The context is invalid" in message
+    assert "[redacted] content" in message
+
+
+def test_sanitizer_failure_drops_the_message_instead_of_passing_it_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(_request):
+        raise RuntimeError("sanitizer exploded")
+
+    monkeypatch.setattr(graph_module, "_request_values", broken)
+    request = httpx.Request("GET", "https://graph.microsoft.com/v1.0/me/messages")
+    response = httpx.Response(
+        400,
+        request=request,
+        json={"error": {"code": "BadRequest", "message": "secret-echo value"}},
+    )
+
+    err = graph_module.graph_error_from_response(response)
+
+    assert "secret-echo" not in str(err)
+    assert "BadRequest" in str(err)
+    assert err.graph_message is None
+
+
+def test_batch_item_messages_use_the_same_sanitizer() -> None:
+    text = graph_module.sanitize_batch_error_message(
+        "Message AAMkBatchItem7 owned by someone@contoso.com cannot move to 'Secret Folder'.",
+        method="POST",
+        url="/me/messages/AAMkBatchItem7/move",
+        body={"destinationId": "Secret Folder"},
+    )
+
+    assert text is not None
+    for leaked in ("AAMkBatchItem7", "someone@contoso.com", "Secret Folder"):
+        assert leaked not in text, leaked
+    assert "cannot move" in text

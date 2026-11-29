@@ -5,7 +5,9 @@ Graph request uses, so every mail tool accepts the same forms:
 
 1. **Well-known name** (``inbox``, ``sentitems``, ... from the documented
    table, case-insensitive). Used as-is; no Graph call. Well-known names work
-   regardless of the mailbox locale.
+   regardless of the mailbox locale, and take precedence over a custom folder
+   with the same display name (as Graph's own ``destinationId`` does); such a
+   folder is addressed by path or ID.
 2. **Folder ID** (64+ characters of ``A-Z a-z 0-9 _ - = +``, the shape of
    Exchange/Outlook folder IDs). Used as-is; no Graph call.
 3. **Slash path** (``Inbox/Projects/2026``): absolute from the mailbox root,
@@ -94,7 +96,14 @@ FOLDER_REFERENCE_DESCRIPTION = (
     "'Inbox/Projects/2026' (the first segment may be a well-known name; write a "
     r"literal '/' in a name as '\/'), or an exact display name (case-insensitive). "
     "Ambiguous or unknown names fail with the candidate paths instead of guessing; "
-    "names and paths cost Graph lookups, well-known names and IDs do not."
+    "names and paths cost Graph lookups, well-known names and IDs do not. "
+    "A well-known name always means that system folder, even if a custom folder has "
+    "the same display name; address such a custom folder by its path or folder ID."
+)
+
+DESTRUCTIVE_FOLDER_DESCRIPTION = (
+    "A well-known folder name (inbox, junkemail, deleteditems, ...) or a folder ID from "
+    "list_folders only: destructive operations never resolve folder names or paths."
 )
 
 
@@ -192,6 +201,26 @@ def safe_folder_path_segment(folder_id: str) -> str:
     raise ToolError(
         "Microsoft Graph returned a mail folder ID with unexpected characters; "
         "refusing to use it in a request."
+    )
+
+
+def require_destructive_folder_reference(reference: str, *, argument: str) -> str:
+    """Validate a folder argument of a destructive tool, without resolving it.
+
+    Destructive tools (``delete_folder``, folder-wide ``bulk_trash_emails`` and
+    ``bulk_delete_emails``) never resolve names or paths: a wrong match there
+    destroys or moves mail. They take a well-known name or a folder ID only,
+    and the value must not be able to alter the request path (``..``, ``/``,
+    ``?``, ``%`` and similar fail closed before any Graph call).
+    """
+    value = reference.strip()
+    if value.casefold() in WELL_KNOWN_MAIL_FOLDERS:
+        return value.casefold()
+    if _SAFE_PATH_SEGMENT.fullmatch(value):
+        return value
+    raise ToolError(
+        f"{argument} must be a well-known folder name or a folder ID from list_folders. "
+        "Destructive tools do not resolve folder names or paths."
     )
 
 
