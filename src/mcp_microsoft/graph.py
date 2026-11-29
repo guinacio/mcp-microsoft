@@ -182,19 +182,25 @@ def get_transfer_http_client() -> httpx.AsyncClient | None:
 
 _GRAPH_CODE_MAX_LENGTH = 120
 _GRAPH_MESSAGE_MAX_LENGTH = 1_000
+# Graph's raw message is cut to this before any pattern runs, so a long echo
+# of caller input cannot make sanitizing slow (it runs on the event loop).
+_GRAPH_MESSAGE_SCAN_LENGTH = 4_096
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]+")
 # No leading word boundary: a token glued to other text ("Bearer%20eyJ...",
 # "access_token_eyJ...") must still be caught.
-_BEARER_PATTERN = re.compile(r"(?i)bearer(?:\s+|%20|\+)[A-Za-z0-9._~+/=%-]+")
+# 16+ characters so Graph's own wording ("The bearer token is invalid") survives.
+_BEARER_PATTERN = re.compile(r"(?i)bearer(?:\s+|%20|\+)[A-Za-z0-9._~+/=%-]{16,}")
 _JWT_PATTERN = re.compile(r"eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*")
-# Any email address (or UPN), plain or URL-encoded. Graph names recipients in
-# its messages even when the address was never in this request (a stored
-# draft's recipient, for example), so addresses are removed by shape, not only
-# when they match something we sent.
+# Any email address (or UPN), plain or URL-encoded, including international
+# (non-ASCII) addresses. Graph names recipients in its messages even when the
+# address was never in this request (a stored draft's recipient, for example),
+# so addresses are removed by shape, not only when they match something we
+# sent. OData annotations ("contentBytes@odata.mediaReadLink") are kept.
+# Linear time: a match only starts at the beginning of a local-part run, and
+# the atomic groups never backtrack (no label contains its own separator).
 _EMAIL_PATTERN = re.compile(
-    r"[A-Za-z0-9._%+-]+(?:@|%40)"
-    r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+"
+    r"(?<![\w.+-])(?>[\w.+-]+)(?:@|%40)(?!odata\.)(?>[\w-]+)(?:\.(?>[\w-]+))+"
 )
 _QUOTED_LITERAL_PATTERN = re.compile(r"'((?:[^']|'')*)'|\"((?:[^\"\\]|\\.)*)\"")
 _URL_PATTERN = re.compile(r"(?i)\bhttps?://[^\s'\"<>]+")
@@ -248,10 +254,17 @@ def _add_with_literals(raw: str, values: list[str], *, tokens: bool) -> None:
 
 
 def _add_path_segments(path: str, values: list[str]) -> None:
+    decoded = unquote(path)
+    # Quoted literals first, from the whole path: a phrase may itself contain
+    # "/" (drive "search(q='Q1/Q2 merger')").
+    for single, double in _QUOTED_LITERAL_PATTERN.findall(decoded):
+        phrase = (single or double).replace("''", "'")
+        values.append(phrase)
+        values.extend(_SEARCH_TOKEN_PATTERN.findall(phrase))
     # Path segments that are identifiers (message/folder IDs, UPNs) or carry
-    # literals (drive "search(q='...')"), not alphabetic Graph resource names
-    # such as "messages" or "mailFolders".
-    for segment in unquote(path).split("/"):
+    # literals, not alphabetic Graph resource names such as "messages" or
+    # "mailFolders".
+    for segment in decoded.split("/"):
         if segment and not segment.isalpha() and segment.casefold() not in {"v1.0", "beta"}:
             _add_with_literals(segment, values, tokens=False)
 
@@ -305,7 +318,7 @@ def _request_values(request: httpx.Request | None) -> list[str]:
 
 
 def _sanitize_graph_message(message: str, request: httpx.Request | None) -> str:
-    text = _BEARER_PATTERN.sub(f"Bearer {_REDACTED}", message)
+    text = _BEARER_PATTERN.sub(f"Bearer {_REDACTED}", message[:_GRAPH_MESSAGE_SCAN_LENGTH])
     text = _JWT_PATTERN.sub(_REDACTED, text)
     # Graph sometimes quotes the request URI; never pass a URL through.
     text = _URL_PATTERN.sub(_REDACTED, text)
@@ -494,6 +507,34 @@ def graph_error_from(
     )
 
 
+_PATH_END = re.compile(r"[?#]")
+_PATH_SEPARATORS = re.compile(r"[/\\]")
+
+
+def ensure_safe_graph_path(path: str) -> str:
+    """Refuse a Graph-relative path that contains a dot segment.
+
+    Tools build paths from caller IDs (``/me/messages/{id}/permanentDelete``).
+    An ID such as ``../mailFolders/<id>`` would be normalised away by the HTTP
+    client (or by Graph, for ``$batch`` item URLs) and turn the request into a
+    different, possibly destructive, one. Every request path goes through this
+    check: ``.`` and ``..`` segments are refused, also percent-encoded (up to
+    three times) or separated by a backslash.
+    """
+    candidate = _PATH_END.split(path, 1)[0]
+    for _ in range(3):
+        decoded = unquote(candidate)
+        if decoded == candidate:
+            break
+        candidate = decoded
+    if any(segment in {".", ".."} for segment in _PATH_SEPARATORS.split(candidate)):
+        raise ToolError(
+            "Refusing a Microsoft Graph request whose path contains '.' or '..' "
+            "segments; check the IDs passed to this tool."
+        )
+    return path
+
+
 def raise_for_graph_status(response: httpx.Response) -> None:
     """Raise :class:`GraphRequestError` for any non-2xx Graph response."""
     if response.is_success:
@@ -604,8 +645,9 @@ class GraphClient:
                 ``httpx.HTTPStatusError``) carrying the status, Graph error
                 code and message, and request IDs, never the request URL.
             RuntimeError: if auth token acquisition fails.
+            ToolError: the path contains a dot segment (no request is sent).
         """
-        url = f"{GRAPH_BASE}{path}"
+        url = f"{GRAPH_BASE}{ensure_safe_graph_path(path)}"
 
         # Merge caller-supplied headers (e.g. Content-Type for PUT).
         # Re-fetched on every attempt so a token refresh mid-retry is picked up.
@@ -749,6 +791,9 @@ class GraphClient:
         """
         _BATCH_CHUNK = 20
         responses: list[dict] = []
+        # Graph resolves each item URL itself; check them all before sending any.
+        for request in requests:
+            ensure_safe_graph_path(str(request.get("url", "")))
 
         for offset in range(0, len(requests), _BATCH_CHUNK):
             chunk = requests[offset : offset + _BATCH_CHUNK]
@@ -764,7 +809,7 @@ class GraphClient:
 
     async def get_raw(self, path: str) -> bytes:
         """GET request that returns raw bytes (used for file downloads)."""
-        url = f"{GRAPH_BASE}{path}"
+        url = f"{GRAPH_BASE}{ensure_safe_graph_path(path)}"
         client = get_transfer_http_client()
 
         async def _send(headers_from_auth: dict[str, str]) -> httpx.Response:

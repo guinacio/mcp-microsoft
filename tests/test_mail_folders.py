@@ -925,3 +925,33 @@ async def test_destructive_and_reference_descriptions_state_their_rules() -> Non
     assert "not resolved" in tools["delete_folder"].parameters["properties"]["folder_id"]["description"]
     move = tools["move_email"].parameters["properties"]["destination_folder"]["description"]
     assert "well-known name always means that system folder" in move
+
+
+@pytest.mark.asyncio
+async def test_delete_email_message_id_cannot_reach_folder_permanent_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``../mailFolders/<id>`` would normalise to the folder-level permanentDelete."""
+    from mcp_microsoft.graph import GraphClient
+    import mcp_microsoft.graph as graph_module
+
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(204)
+
+    class _Token:
+        async def get_access_token(self) -> str:
+            return "token"
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=5.0)
+    monkeypatch.setattr(graph_module, "_request_client", client)
+    graph = GraphClient(token_provider=_Token())
+    monkeypatch.setattr(mail, "get_graph", lambda _profile: graph)
+    try:
+        with pytest.raises(ToolError, match="'.' or '..' segments"):
+            await mail.delete_email(mail.DeleteEmailInput(message_id=f"../mailFolders/{LONG_ID}"))
+    finally:
+        await client.aclose()
+    assert sent == []

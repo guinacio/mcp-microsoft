@@ -586,3 +586,110 @@ def test_batch_item_messages_use_the_same_sanitizer() -> None:
     for leaked in ("AAMkBatchItem7", "someone@contoso.com", "Secret Folder"):
         assert leaked not in text, leaked
     assert "cannot move" in text
+
+
+@pytest.mark.asyncio
+async def test_international_addresses_are_redacted_and_odata_annotations_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    err = await _raise_from(
+        monkeypatch,
+        _graph_400(
+            "Recipient 'josé@contoso.com' and 'bob@münchen.de' are not resolved; "
+            "property 'contentBytes@odata.mediaReadLink' is not supported."
+        ),
+        lambda g: g.post("/me/messages/AAMkDraftId2/send"),
+    )
+
+    message = str(err)
+    assert "josé" not in message
+    assert "münchen" not in message
+    assert "contentBytes@odata.mediaReadLink" in message
+
+
+@pytest.mark.asyncio
+async def test_drive_search_phrase_containing_a_slash_is_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    err = await _raise_from(
+        monkeypatch,
+        _graph_400("Invalid search term 'Q1/Q2 merger'."),
+        lambda g: g.get("/me/drive/root/search(q='Q1%2FQ2%20merger')"),
+    )
+
+    assert "merger" not in str(err)
+    assert "Invalid search term" in str(err)
+
+
+def test_sanitizing_a_huge_hostile_message_stays_fast() -> None:
+    import time
+
+    request = httpx.Request("GET", "https://graph.microsoft.com/v1.0/me/messages")
+    for hostile in ("a%40" * 50_000, "a" * 50_000 + "@" + "b" * 50_000):
+        response = httpx.Response(
+            400, request=request, json={"error": {"code": "BadRequest", "message": hostile}}
+        )
+        started = time.perf_counter()
+        err = graph_module.graph_error_from_response(response)
+        assert time.perf_counter() - started < 1.0
+        assert len(str(err)) < 1_200
+
+
+@pytest.mark.asyncio
+async def test_the_word_bearer_in_graph_wording_survives(monkeypatch: pytest.MonkeyPatch) -> None:
+    err = await _raise_from(
+        monkeypatch,
+        _graph_400("The bearer token is invalid."),
+        lambda g: g.get("/me/messages"),
+    )
+
+    assert "The bearer token is invalid." in str(err)
+
+
+# ---------------------------------------------------------------------------
+# Request-path guard: caller IDs can never re-route a request
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/me/messages/../mailFolders/AAMkFolder/permanentDelete",
+        "/me/messages/%2e%2e/mailFolders/AAMkFolder/permanentDelete",
+        "/me/messages/%252E%252E/mailFolders/AAMkFolder/permanentDelete",
+        r"/me/messages/..\mailFolders\AAMkFolder/permanentDelete",
+        "/me/messages/./x",
+    ],
+)
+async def test_dot_segments_are_refused_before_any_request(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(204)
+
+    g, client = _client(monkeypatch, handler)
+    try:
+        with pytest.raises(ToolError, match="'.' or '..' segments"):
+            await g.post(path)
+        with pytest.raises(ToolError, match="'.' or '..' segments"):
+            await g.batch([{"id": "1", "method": "POST", "url": path}])
+        with pytest.raises(ToolError, match="'.' or '..' segments"):
+            await g.get_raw(path)
+    finally:
+        await client.aclose()
+    assert sent == []
+
+
+def test_ordinary_graph_paths_pass_the_guard() -> None:
+    for path in (
+        "/me/messages/AAMkAGI2=/move",
+        "/me/drive/root:/Reports/q1.final.docx:/content",
+        "/me/messages?$search=%22a..b%22",
+        "/me/drive/root/search(q='..')",
+        "/$batch",
+    ):
+        assert graph_module.ensure_safe_graph_path(path) == path
