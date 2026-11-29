@@ -630,7 +630,7 @@ HTTP não podem usar o modo http.
 | **Feature flags** | Env ou auto-detecção corporativa | Env **apenas** (explícito). |
 | **Kill-switch de exclusão** | Funciona | Funciona identicamente. |
 | **Rate limiting / audit logging** | Nenhum (chamador local único) | Ativo por padrão. |
-| **Detalhes de erro nas respostas** | Completos | Mascarados (`mask_error_details=True`). |
+| **Detalhes de erro nas respostas** | Completos | Mascarados (`mask_error_details=True`), exceto respostas de erro do Microsoft Graph: status, código/mensagem do Graph e request IDs são retornados (nunca a URL, query, corpo ou tokens). |
 | **App de upload de arquivos** ([§6.8](#68-upload-de-arquivos)) | Desligado (usuários locais têm `local_path`) | **Ligado por padrão** — adiciona uma UI de arrastar-e-soltar mais 3 ferramentas visíveis ao modelo (`file_manager`, `list_files`, `read_file`). |
 
 A diferença de 87 vs. 95 é exatamente as **5 ferramentas de gerenciamento de perfil** mais as **3

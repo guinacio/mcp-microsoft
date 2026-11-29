@@ -42,6 +42,16 @@ class MessageSummary(MCPModel):
     has_attachments: bool = False
     importance: str = ""
     preview: str = ""
+    parent_folder_id: str = Field(
+        default="",
+        description="ID of the mail folder that contains the message (Graph parentFolderId).",
+    )
+
+
+_RESOLVED_FOLDER_DESCRIPTION = (
+    "Well-known name or folder ID the folder argument resolved to, or null when the "
+    "entire mailbox was searched."
+)
 
 
 class ListEmailsResponse(MCPModel):
@@ -49,6 +59,7 @@ class ListEmailsResponse(MCPModel):
         default=None,
         description="Folder searched, or null when the entire mailbox was searched.",
     )
+    resolved_folder_id: str | None = Field(default=None, description=_RESOLVED_FOLDER_DESCRIPTION)
     count: int = 0
     messages: list[MessageSummary] = Field(default_factory=list)
     next_page_token: str | None = None
@@ -89,6 +100,7 @@ class SearchEmailsResponse(MCPModel):
         default=None,
         description="Folder searched, or null when the entire mailbox was searched.",
     )
+    resolved_folder_id: str | None = Field(default=None, description=_RESOLVED_FOLDER_DESCRIPTION)
     count: int = 0
     messages: list[MessageSummary] = Field(default_factory=list)
 
@@ -136,6 +148,10 @@ class MoveEmailResponse(ActionResult):
     message_id: str = ""
     new_message_id: str = ""
     destination_folder: str = ""
+    resolved_destination_folder_id: str = Field(
+        default="",
+        description="Well-known name or folder ID that destination_folder resolved to.",
+    )
 
 
 class TrashEmailResponse(MoveEmailResponse):
@@ -162,6 +178,14 @@ class BulkMovedEmail(MCPModel):
 
 class BulkMoveEmailsResponse(ActionResult):
     destination_folder: str = ""
+    resolved_destination_folder_id: str = Field(
+        default="",
+        description="Well-known name or folder ID that destination_folder resolved to.",
+    )
+    resolved_source_folder_id: str | None = Field(
+        default=None,
+        description="Well-known name or folder ID that source_folder resolved to, if used.",
+    )
     total: int = 0
     succeeded: int = 0
     failed: int = 0
@@ -240,23 +264,48 @@ class SendDraftResponse(ActionResult):
 class MailFolderInfo(MCPModel):
     id: str = ""
     display_name: str = ""
-    display_label: str = ""
+    display_label: str = Field(
+        default="",
+        description="Display name indented by depth, for rendering the tree.",
+    )
+    path: str = Field(
+        default="",
+        description=(
+            "Slash-separated path from the mailbox root, e.g. 'Inbox/Projects/2026'. "
+            r"A '/' inside a folder name is written '\/' and a '\' as '\\'. "
+            "Mail tools accept this path as a folder argument."
+        ),
+    )
+    parent_folder_id: str = Field(default="", description="ID of the parent folder.")
+    depth: int = Field(default=0, description="0 for top-level folders, 1 for their children, ...")
     unread_count: int = 0
     total_count: int = 0
     child_folder_count: int = 0
-    is_child: bool = False
+    is_child: bool = Field(default=False, description="True when depth > 0.")
 
 
 class ListFoldersResponse(MCPModel):
     count: int = 0
     include_child_folders: bool = False
     folders: list[MailFolderInfo] = Field(default_factory=list)
+    truncated: bool = Field(
+        default=False,
+        description="True when the listing stopped at a bound before every folder was listed.",
+    )
+    truncation_reason: str | None = Field(
+        default=None,
+        description="Which bound stopped the listing (folder limit, Graph request budget, depth).",
+    )
 
 
 class CreateFolderResponse(ActionResult):
     folder_id: str = ""
     display_name: str = ""
     parent_folder_id: str | None = None
+    resolved_parent_folder_id: str | None = Field(
+        default=None,
+        description="Well-known name or folder ID that parent_folder_id resolved to.",
+    )
 
 
 class DeleteFolderResponse(ActionResult):

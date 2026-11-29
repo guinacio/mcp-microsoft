@@ -720,6 +720,12 @@ def _configure_logging(config: AppConfig) -> None:
         stream=sys.stderr,
         force=True,
     )
+    # httpx logs every request URL at INFO (httpcore adds more at DEBUG). Graph
+    # URLs carry tool arguments ($search/$filter values, addresses, message
+    # IDs) and upload-session URLs carry a pre-authentication token, none of
+    # which may reach server logs, so these loggers never go below WARNING.
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(max(level, logging.WARNING))
 
 
 def main() -> None:

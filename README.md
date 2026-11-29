@@ -34,14 +34,24 @@ The server ships as an MCPB bundle (`mcp-microsoft.mcpb`) for zero-friction inst
 - `reply_email` — reply or reply-all while retaining quoted conversation history (optional confirmation)
 - `forward_email` — forward a message to one or more recipients (optional confirmation)
 - `mark_as_read` / `mark_as_unread` — toggle read state
-- `move_email` — move to any folder by well-known name or folder ID
+- `move_email` — move to any folder by well-known name, folder ID, folder path or display name
 - `trash_email` — soft-delete to Deleted Items (recoverable)
 - `delete_email` — permanently delete a message (irreversible)
 - `bulk_move_emails` — move multiple messages to a folder in one operation
 - `bulk_trash_emails` — move multiple messages to Deleted Items
 - `bulk_delete_emails` — permanently delete multiple messages (irreversible)
 - `create_draft` / `create_reply_draft` / `get_draft` / `list_drafts` / `update_draft` / `send_draft` — full draft lifecycle, including reply and reply-all drafts whose history can be retained during body updates with `preserve_history=true`
-- `list_folders` / `create_folder` / `delete_folder` — manage mailbox folders
+- `list_folders` / `create_folder` / `delete_folder` — manage mailbox folders; `list_folders(include_child_folders=true)` lists the whole tree (bounded, paginated) with each folder's `path`, `parent_folder_id` and `depth`
+
+**Folder arguments.** `list_emails`, `search_emails`, `filter_emails`, `move_email`, `bulk_move_emails` (destination and source) and `create_folder` (parent) accept a folder as:
+
+- a well-known name (`inbox`, `sentitems`, `archive`, ...), which works in any mailbox language;
+- a folder ID;
+- a path from the mailbox root, such as `Inbox/Projects/2026`. The first segment may be a well-known name (`inbox/Projects`), and a literal `/` in a folder name is written `\/`. `list_folders` returns paths in this form;
+- an exact display name.
+
+Matching is case-insensitive. A name that matches several folders fails with the candidate paths instead of picking one. A match is also refused, not guessed, if the folder search had to stop early in a very large mailbox. Well-known names and IDs need no extra Graph calls. Names and paths are looked up on each call; nothing is cached. `delete_folder`, `bulk_trash_emails` and `bulk_delete_emails` deliberately accept only IDs and well-known names, as before.
+Message summaries from `list_emails`, `search_emails` and `filter_emails` include `parent_folder_id`.
 - `list_attachments` / `download_attachment` — inspect and save attachments
 
 #### Calendar (10 tools)
@@ -236,7 +246,7 @@ Point an MCP client with OAuth support at `https://your-host/mcp`. The client di
 - **Unauthenticated `GET /health`** is available for load balancers and container healthchecks; every other route requires a valid bearer token.
 - **Rate limiting is on by default.** `MCP_RATE_LIMIT_RPS` (default `10`) caps requests per user (per second) via a bounded per-user (tenant + object id) token bucket; set it to `0` or a negative number to disable.
 - **Every tool call is audit-logged**: tool name, caller `oid` and `preferred_username` (from the token's claims), duration, and outcome — never the arguments, results, or the token itself.
-- **Error details are masked** in responses sent to remote clients (internal exception messages are logged server-side but not echoed back).
+- **Error details are masked** in responses sent to remote clients (internal exception messages are logged server-side but not echoed back). The exception is a Microsoft Graph error response. The caller gets its HTTP status, Graph error code and message, and `request-id`/`client-request-id`, so a bad folder ID can be told apart from a permission, throttling or validation error. The request URL, query values, request body and tokens are never included.
 
 ### Security notes
 

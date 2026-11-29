@@ -7,6 +7,7 @@ import pytest
 
 import mcp_microsoft.server as server
 from mcp_microsoft.config import reset_app_config
+from mcp_microsoft.graph import GraphRequestError
 from mcp_microsoft.profiles import build_default_scopes
 from mcp_microsoft.runtime import reset_runtime_state
 from mcp_microsoft.tools import teams
@@ -252,7 +253,7 @@ async def test_teams_download_meeting_recording_reports_organizer_only_failure(
 
     monkeypatch.setattr(teams, "get_graph", lambda _profile: DummyGraph())
 
-    with pytest.raises(RuntimeError, match="meeting organizer"):
+    with pytest.raises(GraphRequestError, match="meeting organizer"):
         await teams.teams_download_meeting_recording(
             teams.TeamsDownloadMeetingRecordingInput(
                 meeting_id="meeting-1",
@@ -347,7 +348,7 @@ async def test_teams_ai_insights_report_copilot_license_failure(
 
     monkeypatch.setattr(teams, "get_graph", lambda _profile: DummyGraph())
 
-    with pytest.raises(RuntimeError, match="Copilot"):
+    with pytest.raises(GraphRequestError, match="Copilot"):
         await teams.teams_list_meeting_ai_insights(
             teams.TeamsListMeetingAiInsightsInput(meeting_id="meeting-1")
         )

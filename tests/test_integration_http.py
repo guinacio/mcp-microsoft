@@ -196,6 +196,87 @@ async def test_error_masking_hides_sensitive_details_from_client(
     assert "SENSITIVE_XYZ" not in serialized
 
 
+def _result_text(result) -> str:
+    text = "".join(str(getattr(block, "text", block)) for block in (result.content or []))
+    return text + str(getattr(result, "structured_content", "") or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "arguments", "status", "code", "graph_message"),
+    [
+        (
+            "list_emails",
+            {"folder": "archive", "max_results": 5},
+            404,
+            "ErrorItemNotFound",
+            "The specified object was not found in the store.",
+        ),
+        (
+            "list_emails",
+            {"folder": "inbox", "max_results": 5},
+            400,
+            "ErrorInvalidProperty",
+            "Could not find a property named 'nope'.",
+        ),
+        (
+            "move_email",
+            {"message_id": "PRIVATE-MSG-ID", "destination_folder": "archive"},
+            404,
+            "ErrorItemNotFound",
+            "The specified object was not found in the store.",
+        ),
+        (
+            "move_email",
+            {"message_id": "PRIVATE-MSG-ID", "destination_folder": "archive"},
+            400,
+            "ErrorInvalidIdMalformed",
+            "Id is malformed.",
+        ),
+    ],
+)
+async def test_graph_errors_survive_http_mode_masking(
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    arguments: dict,
+    status: int,
+    code: str,
+    graph_message: str,
+) -> None:
+    """Issue #42: a Graph 400/404 reaches a remote caller with its details."""
+    mcp = _build_http_server(monkeypatch)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status,
+            headers={"request-id": "12345678-1234-1234-1234-123456789abc"},
+            json={"error": {"code": code, "message": graph_message}},
+        )
+
+    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=5.0)
+    monkeypatch.setattr(graph_module, "_request_client", mock_client)
+
+    async def fake_get_access_token(self: OboTokenProvider) -> str:
+        return "fake-graph-token"
+
+    monkeypatch.setattr(OboTokenProvider, "get_access_token", fake_get_access_token)
+
+    try:
+        async with Client(mcp) as client:
+            result = await client.call_tool(tool, arguments, raise_on_error=False)
+    finally:
+        await mock_client.aclose()
+
+    assert result.is_error is True
+    text = _result_text(result)
+    assert f"HTTP {status}" in text
+    assert code in text
+    assert graph_message in text
+    assert "request-id: 12345678-1234-1234-1234-123456789abc" in text
+    for leaked in ("fake-graph-token", "graph.microsoft.com", "/me/", "PRIVATE-MSG-ID"):
+        assert leaked not in text
+
+
 # ---------------------------------------------------------------------------
 # 1b. Real registration-path OBO resolution (no _find_azure_provider /
 #     OboTokenProvider.get_access_token patching)

@@ -6,7 +6,7 @@ from typing import Any
 import httpx
 from fastmcp.server.context import Context
 
-from mcp_microsoft.graph import get_transfer_http_client
+from mcp_microsoft.graph import get_transfer_http_client, raise_for_graph_status
 
 
 async def upload_large_file_via_session(
@@ -43,7 +43,9 @@ async def upload_large_file_via_session(
                         "Content-Length": str(len(chunk)),
                     },
                 )
-                response.raise_for_status()
+                # Never str(httpx error): the pre-authenticated upload URL
+                # would end up in the caller-visible message.
+                raise_for_graph_status(response)
 
                 local_result = response.json() if response.status_code in (200, 201) else {}
 
