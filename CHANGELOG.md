@@ -7,6 +7,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- `scripts/build_mcpb.py` builds both release bundles (`mcp-microsoft.mcpb` and `mcp-microsoft-nodelete.mcpb`) from the files tracked at a git ref. The no-delete manifest is derived from `manifest.json`, and a test pins the tools it drops to exactly the tools `MCP_DISABLE_DELETION_TOOLS` stops registering. Before this, the no-delete bundle was assembled by hand.
+
 ## [0.12.0] — 2026-11-29
 
 ### Changed

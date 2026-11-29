@@ -418,8 +418,8 @@ uv run mcp-microsoft
 # Run the test suite
 uv run pytest -q
 
-# Rebuild the MCPB bundle
-npx @anthropic-ai/mcpb pack
+# Build both MCPB release bundles (main and no-delete) into dist/; needs Node.js
+python scripts/build_mcpb.py
 ```
 
 Tool implementations are organized by surface area under `src/mcp_microsoft/tools/`: `mail.py`, `drafts.py`, `folders.py`, `attachments.py`, `calendar.py`, `onedrive.py`, `sharepoint.py`, `contacts.py`, `teams.py`, `profiles.py`. Authentication is handled by [MSAL](https://github.com/AzureAD/microsoft-authentication-library-for-python) with a per-profile serializable token cache. HTTP calls go through a shared async `httpx` client initialized at server startup.
