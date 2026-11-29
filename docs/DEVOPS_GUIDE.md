@@ -1,6 +1,6 @@
 # mcp-microsoft — DevOps & Operations Guide
 
-A complete setup and operations reference for `mcp-microsoft` **v0.11.0**, covering both
+A complete setup and operations reference for `mcp-microsoft` **v0.12.0**, covering both
 deployment modes: the single-user **stdio** server (Claude Desktop / MCPB / from source) and the
 multi-user **remote HTTP** server (`MCP_TRANSPORT=http`). It is written to be self-contained — you
 should not need to read the source to stand up either mode.
@@ -516,7 +516,7 @@ image to GitHub Container Registry, so Kubernetes and remote deployments don't n
 anything:
 
 ```bash
-docker pull ghcr.io/guinacio/mcp-microsoft:latest    # or a pinned :0.11.0 / :0.11 tag
+docker pull ghcr.io/guinacio/mcp-microsoft:latest    # or a pinned :0.12.0 / :0.12 tag
 ```
 
 ```bash
@@ -997,5 +997,5 @@ omits `save_path` in http mode (content returned inline); `get_contact_photo` re
 
 ---
 
-*Guide for mcp-microsoft v0.11.0. For the Azure walkthrough with screenshots see
+*Guide for mcp-microsoft v0.12.0. For the Azure walkthrough with screenshots see
 [`docs/azure-setup.md`](azure-setup.md); for the condensed quickstarts see the [README](../README.md).*

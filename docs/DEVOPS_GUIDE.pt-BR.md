@@ -1,6 +1,6 @@
 # mcp-microsoft — Guia de DevOps & Operações
 
-Uma referência completa de configuração e operação para o `mcp-microsoft` **v0.11.0**, cobrindo os
+Uma referência completa de configuração e operação para o `mcp-microsoft` **v0.12.0**, cobrindo os
 dois modos de implantação: o servidor de usuário único em **stdio** (Claude Desktop / MCPB / a
 partir do código-fonte) e o servidor **HTTP remoto** multiusuário (`MCP_TRANSPORT=http`). Ele foi
 escrito para ser autocontido — você não deveria precisar ler o código-fonte para colocar nenhum dos
@@ -531,7 +531,7 @@ de autenticação intencionalmente **não** são embutidos na imagem — forneç
 remotos não precisam construir nada:
 
 ```bash
-docker pull ghcr.io/guinacio/mcp-microsoft:latest    # ou uma tag fixa :0.11.0 / :0.11
+docker pull ghcr.io/guinacio/mcp-microsoft:latest    # ou uma tag fixa :0.12.0 / :0.12
 ```
 
 ```bash
@@ -1006,6 +1006,6 @@ local).
 
 ---
 
-*Guia do mcp-microsoft v0.11.0. Para o passo a passo do Azure com capturas de tela, veja
+*Guia do mcp-microsoft v0.12.0. Para o passo a passo do Azure com capturas de tela, veja
 [`docs/azure-setup.md`](azure-setup.md); para os quickstarts condensados, veja o
 [README](../README.md).*
