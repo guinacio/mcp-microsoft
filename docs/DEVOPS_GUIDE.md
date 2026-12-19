@@ -201,6 +201,7 @@ depend on — create a separate one.
 | **Teams meeting artifacts** | `MCP_ENABLE_TEAMS_MEETING_ARTIFACTS` (Teams also on) | `OnlineMeetingTranscript.Read.All`, `OnlineMeetingRecording.Read.All` |
 | **Teams AI insights** | `MCP_ENABLE_TEAMS_AI_INSIGHTS` (Teams also on, + Copilot license) | `OnlineMeetingAiInsight.Read.All` |
 | **SharePoint** | `MCP_ENABLE_SHAREPOINT` | `Sites.ReadWrite.All` (needs admin consent) |
+| **Mail signature** | `MCP_ENABLE_MAIL_SIGNATURE` | `User.Read` (no admin consent; personal accounts too) |
 
 ### 4.2 http — confidential client
 
@@ -344,6 +345,7 @@ The installer prompts for the App Registration values, which map to `user_config
 | **Enable Teams AI Insights** (`enable_teams_ai_insights`) | `MCP_ENABLE_TEAMS_AI_INSIGHTS` | Extra permissions + Copilot license. |
 | **Enable SharePoint Tools** (`enable_sharepoint`, default false) | `MCP_ENABLE_SHAREPOINT` | Work/school only. |
 | **Disable Permanent-Delete Tools** (`disable_deletion_tools`) | `MCP_DISABLE_DELETION_TOOLS` | Hides hard-delete tools. |
+| **Enable E-mail Signature** (`enable_mail_signature`, default false) | `MCP_ENABLE_MAIL_SIGNATURE` | Serves the `mail-signature` skill and `get_mail_signature`; adds `User.Read`. |
 
 When `MS365_CLIENT_ID` is set, a `default` profile is created and persisted automatically on first
 start. After saving settings, **restart Claude Desktop fully**, then ask Claude to authenticate — a
@@ -424,6 +426,7 @@ on POSIX):
 | `MCP_ENABLE_TEAMS_MEETING_ARTIFACTS` | `false` | Register Teams transcript/recording tools + request their scopes. Explicit opt-in only. |
 | `MCP_ENABLE_TEAMS_AI_INSIGHTS` | `false` | Register Teams Copilot AI-insight tools + request `OnlineMeetingAiInsight.Read.All`. Explicit opt-in only. |
 | `MCP_DISABLE_DELETION_TOOLS` | `false` | **Kill-switch:** when truthy, suppresses registration of all permanent-delete tools. |
+| `MCP_ENABLE_MAIL_SIGNATURE` | `false` | Serve the `mail-signature` skill and the read-only `get_mail_signature` tool, and request `User.Read`. The server never edits message bodies; the client adds the signature by following the skill. |
 
 The deletion kill-switch (`MCP_DISABLE_DELETION_TOOLS=1`) removes these hard-delete tools:
 `delete_email`, `bulk_delete_emails`, `delete_event`, `delete_contact`, `delete_folder`,
@@ -947,6 +950,10 @@ mode. The observability `/stats` and `/dashboard` routes surface live in-process
 | `MCP_ENABLE_TEAMS_MEETING_ARTIFACTS` | both | `false` | Teams transcript/recording tools (explicit opt-in). |
 | `MCP_ENABLE_TEAMS_AI_INSIGHTS` | both | `false` | Teams Copilot AI-insight tools (explicit opt-in; needs Copilot license). |
 | `MCP_DISABLE_DELETION_TOOLS` | both | `false` | Kill-switch: suppress all permanent-delete tools. |
+| `MCP_ENABLE_MAIL_SIGNATURE` | both | `false` | Serve the `mail-signature` skill and `get_mail_signature`; requests `User.Read`. |
+| `MCP_MAIL_SIGNATURE_TEMPLATE_FILE` | both | built-in | Server-side HTML signature template (≤ 16 KiB; `{{display_name}}`, `{{job_title}}`, `{{email}}`, `{{business_phone}}`, `{{mobile_phone}}`, `{{office_location}}`, `{{logo_url}}`). Invalid → startup error. |
+| `MCP_MAIL_SIGNATURE_TEXT_TEMPLATE_FILE` | both | derived | Plain-text template; otherwise derived from the HTML one. |
+| `MCP_MAIL_SIGNATURE_LOGO_URL` | both | *(empty)* | Public `https://` logo URL for `{{logo_url}}`. |
 | `MCP_TRANSPORT` | both | `stdio` | `stdio` or `http`. |
 | `MCP_HTTP_HOST` | http | `127.0.0.1` | Bind host inside the process/container. |
 | `MCP_HTTP_PORT` | http | `8000` | Bind port (1–65535). |

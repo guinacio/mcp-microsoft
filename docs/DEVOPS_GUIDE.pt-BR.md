@@ -219,6 +219,7 @@ usuários de desktop dependem — crie um separado.
 | **Artefatos de reunião do Teams** | `MCP_ENABLE_TEAMS_MEETING_ARTIFACTS` (Teams também ativo) | `OnlineMeetingTranscript.Read.All`, `OnlineMeetingRecording.Read.All` |
 | **Insights de IA do Teams** | `MCP_ENABLE_TEAMS_AI_INSIGHTS` (Teams também ativo, + licença Copilot) | `OnlineMeetingAiInsight.Read.All` |
 | **SharePoint** | `MCP_ENABLE_SHAREPOINT` | `Sites.ReadWrite.All` (precisa de consentimento do administrador) |
+| **Assinatura de e-mail** | `MCP_ENABLE_MAIL_SIGNATURE` | `User.Read` (sem consentimento do administrador; contas pessoais também) |
 
 ### 4.2 http — cliente confidencial
 
@@ -361,6 +362,7 @@ Registro de Aplicativo, que são mapeados para os campos `user_config` em `manif
 | **Enable Teams AI Insights** (`enable_teams_ai_insights`) | `MCP_ENABLE_TEAMS_AI_INSIGHTS` | Permissões extras + licença Copilot. |
 | **Enable SharePoint Tools** (`enable_sharepoint`, padrão false) | `MCP_ENABLE_SHAREPOINT` | Somente corporativa/educacional. |
 | **Disable Permanent-Delete Tools** (`disable_deletion_tools`) | `MCP_DISABLE_DELETION_TOOLS` | Oculta as ferramentas de exclusão definitiva. |
+| **Enable E-mail Signature** (`enable_mail_signature`, padrão false) | `MCP_ENABLE_MAIL_SIGNATURE` | Serve a skill `mail-signature` e `get_mail_signature`; adiciona `User.Read`. |
 
 Quando `MS365_CLIENT_ID` está definido, um perfil `default` é criado e persistido automaticamente no
 primeiro início. Após salvar as configurações, **reinicie completamente o Claude Desktop** e depois
@@ -442,6 +444,7 @@ que você possa conduzi-las de dentro do cliente.
 | `MCP_ENABLE_TEAMS_MEETING_ARTIFACTS` | `false` | Registra as ferramentas de transcrição/gravação do Teams + solicita seus escopos. Somente opt-in explícito. |
 | `MCP_ENABLE_TEAMS_AI_INSIGHTS` | `false` | Registra as ferramentas de insight de IA do Copilot no Teams + solicita `OnlineMeetingAiInsight.Read.All`. Somente opt-in explícito. |
 | `MCP_DISABLE_DELETION_TOOLS` | `false` | **Kill-switch:** quando verdadeiro (truthy), suprime o registro de todas as ferramentas de exclusão definitiva. |
+| `MCP_ENABLE_MAIL_SIGNATURE` | `false` | Serve a skill `mail-signature` e a ferramenta somente leitura `get_mail_signature`, e solicita `User.Read`. O servidor nunca altera o corpo das mensagens; o cliente adiciona a assinatura seguindo a skill. |
 
 O interruptor de exclusão (`MCP_DISABLE_DELETION_TOOLS=1`) remove estas ferramentas de exclusão
 definitiva (hard-delete): `delete_email`, `bulk_delete_emails`, `delete_event`, `delete_contact`,
@@ -966,6 +969,10 @@ auditoria e de rate-limit aparecem ali no modo http. As rotas de observabilidade
 | `MCP_ENABLE_TEAMS_MEETING_ARTIFACTS` | ambos | `false` | Ferramentas de transcrição/gravação do Teams (opt-in explícito). |
 | `MCP_ENABLE_TEAMS_AI_INSIGHTS` | ambos | `false` | Ferramentas de insight de IA do Copilot no Teams (opt-in explícito; precisa de licença Copilot). |
 | `MCP_DISABLE_DELETION_TOOLS` | ambos | `false` | Kill-switch: suprime todas as ferramentas de exclusão definitiva. |
+| `MCP_ENABLE_MAIL_SIGNATURE` | ambos | `false` | Serve a skill `mail-signature` e `get_mail_signature`; solicita `User.Read`. |
+| `MCP_MAIL_SIGNATURE_TEMPLATE_FILE` | ambos | embutido | Modelo HTML da assinatura no servidor (≤ 16 KiB; `{{display_name}}`, `{{job_title}}`, `{{email}}`, `{{business_phone}}`, `{{mobile_phone}}`, `{{office_location}}`, `{{logo_url}}`). Inválido → erro na inicialização. |
+| `MCP_MAIL_SIGNATURE_TEXT_TEMPLATE_FILE` | ambos | derivado | Modelo em texto puro; sem ele, é derivado do modelo HTML. |
+| `MCP_MAIL_SIGNATURE_LOGO_URL` | ambos | *(vazio)* | URL pública `https://` do logotipo para `{{logo_url}}`. |
 | `MCP_TRANSPORT` | ambos | `stdio` | `stdio` ou `http`. |
 | `MCP_HTTP_HOST` | http | `127.0.0.1` | Host de bind dentro do processo/container. |
 | `MCP_HTTP_PORT` | http | `8000` | Porta de bind (1–65535). |

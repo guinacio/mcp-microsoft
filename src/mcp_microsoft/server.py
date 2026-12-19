@@ -23,6 +23,7 @@ from fastmcp import FastMCP
 from mcp_microsoft.config import AppConfig, get_app_config, validate_http_config
 from mcp_microsoft.feature_flags import (
     is_file_upload_enabled,
+    is_mail_signature_enabled,
     is_sharepoint_enabled,
     is_teams_ai_insights_enabled,
     is_teams_enabled,
@@ -46,13 +47,15 @@ def build_graph_authorize_scopes(config: AppConfig) -> list[str]:
 
     Mirrors ``profiles.build_default_scopes`` semantics but emits the full
     ``https://graph.microsoft.com/<Scope>`` URI form that AzureProvider forwards
-    upstream. ``DEFAULT_SCOPES`` are always present; Teams/SharePoint scopes are
-    added only when their feature flag resolves True (in http mode the flags are
+    upstream. ``DEFAULT_SCOPES`` are always present; Teams/SharePoint scopes
+    (and ``User.Read`` for the mail signature) are added only when their
+    feature flag resolves True (in http mode the flags are
     env-only — no corporate-profile fallback). ``offline_access`` is appended
     unprefixed because it is an OIDC scope, not a Graph resource scope.
     """
     from mcp_microsoft.profiles import (
         DEFAULT_SCOPES,
+        MAIL_SIGNATURE_SCOPES,
         SHAREPOINT_SCOPES,
         TEAMS_AI_INSIGHT_SCOPES,
         TEAMS_MEETING_ARTIFACT_SCOPES,
@@ -68,6 +71,8 @@ def build_graph_authorize_scopes(config: AppConfig) -> list[str]:
             graph_scopes.extend(TEAMS_AI_INSIGHT_SCOPES)
     if is_sharepoint_enabled(config=config):
         graph_scopes.extend(SHAREPOINT_SCOPES)
+    if is_mail_signature_enabled(config=config):
+        graph_scopes.extend(MAIL_SIGNATURE_SCOPES)
 
     deduped = list(dict.fromkeys(graph_scopes))
     scopes = [f"{_GRAPH_RESOURCE}/{scope}" for scope in deduped]
@@ -618,6 +623,16 @@ def create_mcp_server(config: AppConfig | None = None) -> FastMCP:
 
     services.register(mcp)
 
+    if is_mail_signature_enabled(config=runtime_config):
+        from mcp_microsoft.tools import signature
+
+        signature.register(mcp, runtime_config)
+        mcp.instructions = signature.SERVER_INSTRUCTIONS
+    else:
+        _log.info(
+            "Mail-signature skill not served (MCP_ENABLE_MAIL_SIGNATURE unset/false)"
+        )
+
     _register_file_upload(mcp, runtime_config)
 
     return mcp
@@ -744,14 +759,24 @@ def main() -> None:
                 "Cannot start http transport — fix the following configuration "
                 "problems:\n  - " + "\n  - ".join(problems)
             )
-        get_mcp_server().run(
+        _build_server_or_exit().run(
             transport="http",
             host=config.http_host,
             port=config.http_port,
             stateless_http=config.http_stateless,
         )
     else:
-        get_mcp_server().run()
+        _build_server_or_exit().run()
+
+
+def _build_server_or_exit() -> FastMCP:
+    """Build the server, turning operator configuration errors into a clean exit."""
+    from mcp_microsoft.common.signature import SignatureConfigError
+
+    try:
+        return get_mcp_server()
+    except SignatureConfigError as exc:
+        raise SystemExit(f"Cannot start mcp-microsoft — {exc}") from exc
 
 
 if __name__ == "__main__":

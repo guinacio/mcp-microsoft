@@ -26,7 +26,10 @@ import msal
 from msal_extensions import FilePersistence, PersistedTokenCache
 
 from mcp_microsoft.config import AppConfig, get_app_config
-from mcp_microsoft.feature_flags import resolve_optional_service_enabled
+from mcp_microsoft.feature_flags import (
+    is_mail_signature_enabled,
+    resolve_optional_service_enabled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +171,13 @@ SHAREPOINT_SCOPES: list[str] = [
     "Sites.ReadWrite.All",
 ]
 
+# Mail signature (MCP_ENABLE_MAIL_SIGNATURE): GET /me needs User.Read, the
+# least-privileged delegated permission for the signed-in user's own profile
+# (work/school and personal accounts; no admin consent).
+MAIL_SIGNATURE_SCOPES: list[str] = [
+    "User.Read",
+]
+
 
 def build_default_scopes(profile_name: str | None = None) -> list[str]:
     """Build the consent scope list for profiles without explicit overrides."""
@@ -181,6 +191,8 @@ def build_default_scopes(profile_name: str | None = None) -> list[str]:
         scopes.extend(TEAMS_AI_INSIGHT_SCOPES)
     if resolve_optional_service_enabled("MCP_ENABLE_SHAREPOINT", profile_name):
         scopes.extend(SHAREPOINT_SCOPES)
+    if is_mail_signature_enabled():
+        scopes.extend(MAIL_SIGNATURE_SCOPES)
     return list(dict.fromkeys(scopes))
 
 # ---------------------------------------------------------------------------

@@ -14,8 +14,10 @@ dependencies = [
     # see uploads.py), NotFoundError being raised inside call_next during tool
     # dispatch (middleware.MetricsMiddleware), and the MultiAuth/AzureProvider
     # composition shape (identity._find_azure_provider). Re-verify those seams
-    # before raising the cap.
-    "fastmcp[azure,apps]>=4.1.8,<5",
+    # before raising the cap. 4.2 is the floor for the Skill /
+    # SkillCatalogProvider API that serves the mail-signature skill
+    # (tools/signature.py).
+    "fastmcp[azure,apps]>=4.2.10,<5",
     "msal>=1.28",
     # Certificate client assertions (entra.CertificateAssertionSource).
     "pyjwt[crypto]>=2.10",

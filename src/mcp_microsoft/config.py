@@ -105,6 +105,17 @@ class AppConfig:
     # many users each stay under their per-user quota. Must be positive; the
     # feature-flag resolver rejects <= 0. See feature_flags.resolve_upload_global_budget_bytes.
     upload_global_budget_mb: int = 1024
+    # E-mail signature (issue #40). Off by default: when on, the server serves
+    # the ``mail-signature`` skill and the read-only ``get_mail_signature``
+    # tool, and requests the extra ``User.Read`` scope. The server never adds
+    # a signature to outgoing mail itself; the client follows the skill.
+    enable_mail_signature: bool = False
+    # Operator-provided signature templates (server-local files read once at
+    # startup; never caller-supplied). Empty = the built-in default template.
+    mail_signature_template_file: str = ""
+    mail_signature_text_template_file: str = ""
+    # Public https:// URL of a logo image for the {{logo_url}} placeholder.
+    mail_signature_logo_url: str = ""
 
     @classmethod
     def from_env(cls) -> "AppConfig":
@@ -168,6 +179,16 @@ class AppConfig:
             enable_file_upload=env_flag("MCP_ENABLE_FILE_UPLOAD"),
             upload_max_mb=_int_env("MCP_UPLOAD_MAX_MB", 10),
             upload_global_budget_mb=_int_env("MCP_UPLOAD_GLOBAL_BUDGET_MB", 1024),
+            enable_mail_signature=bool(env_flag("MCP_ENABLE_MAIL_SIGNATURE")),
+            mail_signature_template_file=os.environ.get(
+                "MCP_MAIL_SIGNATURE_TEMPLATE_FILE", ""
+            ).strip(),
+            mail_signature_text_template_file=os.environ.get(
+                "MCP_MAIL_SIGNATURE_TEXT_TEMPLATE_FILE", ""
+            ).strip(),
+            mail_signature_logo_url=os.environ.get(
+                "MCP_MAIL_SIGNATURE_LOGO_URL", ""
+            ).strip(),
         )
 
 
