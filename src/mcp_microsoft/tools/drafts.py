@@ -481,9 +481,19 @@ async def send_draft(params: SendDraftInput) -> SendDraftResponse:
 
 def register(server) -> None:
     """Register all draft tools with the given FastMCP server instance."""
-    register_tool(server, create_draft, annotations=WRITE_TOOL)
-    register_tool(server, create_reply_draft, annotations=WRITE_TOOL)
+    from mcp_microsoft.tools.signature import signature_tool_note
+
+    def note(fn) -> str | None:
+        return signature_tool_note(fn.__name__)
+
+    register_tool(server, create_draft, annotations=WRITE_TOOL, description_note=note(create_draft))
+    register_tool(
+        server,
+        create_reply_draft,
+        annotations=WRITE_TOOL,
+        description_note=note(create_reply_draft),
+    )
     register_tool(server, list_drafts, annotations=READ_ONLY_TOOL)
     register_tool(server, get_draft, annotations=READ_ONLY_TOOL)
-    register_tool(server, update_draft, annotations=WRITE_TOOL)
-    register_tool(server, send_draft, annotations=WRITE_TOOL)
+    register_tool(server, update_draft, annotations=WRITE_TOOL, description_note=note(update_draft))
+    register_tool(server, send_draft, annotations=WRITE_TOOL, description_note=note(send_draft))

@@ -12,7 +12,7 @@ Microsoft 365 MCP server — Mail, Calendar, OneDrive, SharePoint, Contacts, and
 
 ## Overview
 
-`mcp-microsoft` is a [Model Context Protocol](https://modelcontextprotocol.io) server that gives Claude (and any other MCP client) full access to your Microsoft 365 account. It covers six surface areas of the Microsoft Graph API: email, calendar, OneDrive file storage, SharePoint, contacts, and Teams — **96 tools** in stdio mode with every optional service enabled. The exact count depends on your feature flags and, since 0.8.0, on transport mode: the multi-user remote (`http`) mode omits profile-management and local-disk tools, landing at **88 tools** with everything else enabled — see [Remote server — multi-user (Streamable HTTP)](#remote-server--multi-user-streamable-http) below.
+`mcp-microsoft` is a [Model Context Protocol](https://modelcontextprotocol.io) server that gives Claude (and any other MCP client) full access to your Microsoft 365 account. It covers six surface areas of the Microsoft Graph API: email, calendar, OneDrive file storage, SharePoint, contacts, and Teams — **97 tools** in stdio mode with every optional service enabled. The exact count depends on your feature flags and, since 0.8.0, on transport mode: the multi-user remote (`http`) mode omits profile-management and local-disk tools, landing at **89 tools** with everything else enabled — see [Remote server — multi-user (Streamable HTTP)](#remote-server--multi-user-streamable-http) below.
 
 The server works with both personal Microsoft accounts (Outlook.com, Live) and enterprise accounts (Azure AD / Entra ID) using a single App Registration. Teams and SharePoint require a work or school account and are gated behind feature flags (`MCP_ENABLE_TEAMS` / `MCP_ENABLE_SHAREPOINT`). On manual installs, they auto-enable for corporate-oriented tenant values (`common`, `organizations`, or a specific tenant ID). In Claude Desktop / MCPB, the installer toggles remain authoritative. You can always override the default with the environment flags to force either service on or off. Teams meeting transcripts/recordings and Copilot AI insights are separate explicit opt-ins so the server does not request those additional scopes unless you enable them.
 
@@ -22,9 +22,9 @@ The server ships as an MCPB bundle (`mcp-microsoft.mcpb`) for zero-friction inst
 
 ## Features
 
-### Tools (96 total in stdio mode, all optional services enabled)
+### Tools (97 total in stdio mode, all optional services enabled)
 
-#### Mail (26 tools)
+#### Mail (27 tools)
 
 - `list_emails` — list messages from any folder with pagination and unread filter
 - `read_email` — fetch the full body of a message by ID (supports summary mode)
@@ -53,6 +53,7 @@ The server ships as an MCPB bundle (`mcp-microsoft.mcpb`) for zero-friction inst
 Matching is case-insensitive. A name that matches several folders fails with the candidate paths instead of picking one. A match is also refused, not guessed, if the folder search had to stop early in a very large mailbox. Well-known names and IDs need no extra Graph calls. Names and paths are looked up on each call; nothing is cached. `delete_folder`, `bulk_trash_emails` and `bulk_delete_emails` deliberately accept only IDs and well-known names, as before.
 Message summaries from `list_emails`, `search_emails` and `filter_emails` include `parent_folder_id`.
 - `list_attachments` / `download_attachment` — inspect and save attachments
+- `get_mail_signature` — render the signed-in user's e-mail signature from their directory profile (read-only; only with `MCP_ENABLE_MAIL_SIGNATURE`, see [E-mail signature](#e-mail-signature))
 
 #### Calendar (10 tools)
 
@@ -128,6 +129,32 @@ Message summaries from `list_emails`, `search_emails` and `filter_emails` includ
 #### Service utilities (1 tool)
 
 - `list_enabled_services` — report which optional service groups (SharePoint, Teams, Teams meeting artifacts, Teams AI insights) are currently enabled
+
+### E-mail signature
+
+Set `MCP_ENABLE_MAIL_SIGNATURE=true` to give outgoing mail the signed-in user's signature. The server does **not** change message bodies. It serves an [MCP skill](https://modelcontextprotocol.io/extensions/skills/overview), `mail-signature` (`skill://mail-signature/SKILL.md`), that tells the client when and where to add the signature, and a read-only `get_mail_signature` tool that renders it:
+
+- **From the directory profile.** `GET /me` supplies the display name, job title, e-mail (`mail`, or the sign-in name when `mail` is empty, as on many personal accounts), first business phone, mobile phone and office. This needs the delegated `User.Read` permission, which is requested only while the flag is on. It needs no admin consent and works for personal accounts.
+- **Missing fields are left out.** A template line that refers to an empty field is dropped, label included. The tool lists those fields in `missing_fields`. A value the user gives (for example a job title missing from the directory) can be passed in `overrides` for that call.
+- **Placement.** The signature goes at the end of the user's text, above quoted history. New messages and drafts use the HTML form. Replies go through `create_reply_draft` → `update_draft(preserve_history=true, body_type="html")` → `send_draft`, because Graph does not document how the `comment` of `reply_email` is rendered. `forward_email` has no draft equivalent here, so it gets the plain-text form in its `comment`, and Graph may collapse its line breaks. `send_draft` never adds one, so a signature is never added twice.
+- **Profiles with explicit scopes.** A stdio profile whose `profiles.json` entry lists its own `scopes` does not get `User.Read` automatically; add it to that list.
+- **Opting out.** The user can ask for no signature for any message. Turning the flag off removes the skill, the tool and the extra scope.
+
+Operators can customise it:
+
+| Variable | Description |
+|---|---|
+| `MCP_MAIL_SIGNATURE_TEMPLATE_FILE` | HTML template file on the server (max 16 KiB). Placeholders: `{{display_name}}`, `{{job_title}}`, `{{email}}`, `{{business_phone}}`, `{{mobile_phone}}`, `{{office_location}}`, `{{logo_url}}`. Unknown or misspelt placeholders stop the server at startup. Put each optional field on its own line: a line whose field is empty is left out. |
+| `MCP_MAIL_SIGNATURE_TEXT_TEMPLATE_FILE` | Plain-text template. Without one, the text form is derived from the HTML (or from the built-in text template when no HTML template is set). |
+| `MCP_MAIL_SIGNATURE_LOGO_URL` | Public `https://` URL of a logo image, used by `{{logo_url}}`. |
+
+The logo is a hosted image, not an inline (CID) attachment, because the server never adds attachments to messages. Some mail clients hide remote images until the reader allows them.
+
+**Which clients apply it.** The pointer to the skill is in the server instructions and in the descriptions of `send_email`, `reply_email`, `forward_email`, `create_draft`, `create_reply_draft`, `update_draft` and `send_draft`, so a model that reads tool descriptions finds it in any client. The `get_mail_signature` description repeats the placement rules for clients that never open the skill. Clients that implement the MCP Skills extension (SEP-2640, protocol version `2026-07-28`) can list the skill with `skills/list`. Other clients can read it as a resource. Client support checked in December 2026:
+
+- **Claude Code** (2.1.353) contains Skills-extension client code, and its documentation says managed settings control skills from directly connected servers. In our test, on a default setup, interactive and `-p` sessions did not request `skills/list`. They did receive the server instructions, the tool descriptions and the `skill://` resources, and the model can read those with its MCP resource tools. So the pointer applies there even without skill discovery.
+- **Claude Desktop** (chat) has no documented support for MCP skills, and it does not let the model read resources by itself. It relies on the tool descriptions.
+- Any client that sends only tool descriptions to the model gets the placement rules from the `get_mail_signature` description.
 
 ## Installation
 
@@ -313,6 +340,7 @@ You need an Azure App Registration to get a `client_id`. This is a one-time step
    - `Contacts.ReadWrite`
    - `Files.ReadWrite`
    - `offline_access` *(usually pre-added)*
+   - `User.Read` *(only for the e-mail signature, `MCP_ENABLE_MAIL_SIGNATURE`; usually pre-added)*
 7. If you want to enable **SharePoint** tools, also add `Sites.ReadWrite.All`.
 8. If you want to enable **Teams** tools, also add:
    - `Team.ReadBasic.All`
@@ -403,6 +431,7 @@ Profiles are stored in `~/.microsoft-mcp/profiles.json`. Token caches are stored
 | `MCP_ENABLE_TEAMS_MEETING_ARTIFACTS` | No | `false` | Set to `true` to register Teams transcript and recording tools and request the related delegated scopes |
 | `MCP_ENABLE_TEAMS_AI_INSIGHTS` | No | `false` | Set to `true` to register Teams Copilot AI insight tools and request `OnlineMeetingAiInsight.Read.All` |
 | `MCP_DISABLE_DELETION_TOOLS` | No | `false` | Set to `true` to suppress registration of all permanent-delete tools (recoverable trash variants remain) |
+| `MCP_ENABLE_MAIL_SIGNATURE` | No | `false` | Set to `true` to serve the `mail-signature` skill and the `get_mail_signature` tool, and request `User.Read` (see [E-mail signature](#e-mail-signature)) |
 
 `MS365_CLIENT_ID`, `MS365_TENANT_ID`, and `MS365_CREDENTIALS_DIR` are only used to bootstrap the `default` profile on first run. `MCP_ENABLE_TEAMS` and `MCP_ENABLE_SHAREPOINT` participate in the existing auto-detection behavior; `MCP_ENABLE_TEAMS_MEETING_ARTIFACTS` and `MCP_ENABLE_TEAMS_AI_INSIGHTS` are explicit opt-ins only.
 

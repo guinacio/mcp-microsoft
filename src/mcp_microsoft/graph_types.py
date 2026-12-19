@@ -129,6 +129,22 @@ class GraphMessage(GraphModel):
     parent_folder_id: str = Field(default="", alias="parentFolderId")
 
 
+class GraphUserProfile(GraphModel):
+    """Signed-in user's own profile (``GET /me``), limited to signature fields.
+
+    Every field is in the default ``user`` property set, which Graph returns for
+    both work/school and personal Microsoft accounts under ``User.Read``.
+    """
+
+    display_name: str | None = Field(default=None, alias="displayName")
+    job_title: str | None = Field(default=None, alias="jobTitle")
+    mail: str | None = None
+    user_principal_name: str | None = Field(default=None, alias="userPrincipalName")
+    business_phones: list[str] = Field(default_factory=list, alias="businessPhones")
+    mobile_phone: str | None = Field(default=None, alias="mobilePhone")
+    office_location: str | None = Field(default=None, alias="officeLocation")
+
+
 class GraphCalendar(GraphModel):
     id: str = ""
     name: str = ""

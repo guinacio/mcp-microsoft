@@ -261,6 +261,41 @@ class SendDraftResponse(ActionResult):
     draft_id: str = ""
 
 
+class MailSignatureResponse(ActionResult):
+    """Rendered e-mail signature for the signed-in user (nothing is sent)."""
+
+    html: str = Field(
+        default="",
+        description=(
+            "HTML signature. Append it once to an HTML body (body_type='html'), "
+            "after the user's own text and above any quoted history."
+        ),
+    )
+    text: str = Field(
+        default="",
+        description=(
+            "Plain-text signature beginning with the '-- ' separator. Use it for "
+            "text bodies and for the forward_email comment. For replies use the "
+            "draft flow with `html` (see the tool description)."
+        ),
+    )
+    fields_used: list[str] = Field(
+        default_factory=list,
+        description="Template fields that had a value and appear in the signature.",
+    )
+    missing_fields: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Template fields with no value in the directory profile or overrides; "
+            "their lines were left out. Do not invent values for them."
+        ),
+    )
+    skill_uri: str = Field(
+        default="",
+        description="URI of the served skill describing placement for every send tool.",
+    )
+
+
 class MailFolderInfo(MCPModel):
     id: str = ""
     display_name: str = ""

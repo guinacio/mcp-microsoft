@@ -11,7 +11,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **E-mail signature, served as an MCP skill** ([#40](https://github.com/guinacio/mcp-microsoft/issues/40)). It is off by default; turn it on with `MCP_ENABLE_MAIL_SIGNATURE=true`. The server then serves the `mail-signature` skill (`skill://mail-signature/SKILL.md`) through FastMCP's Skills provider. Clients that implement the MCP Skills extension (SEP-2640) can list it, and any client can read it as a resource. The skill tells the client when and where to add the signature for `send_email`, `reply_email`, `forward_email`, `create_draft`, `create_reply_draft` and `update_draft`, and never in `send_draft`. The server itself never changes a message body.
+  - A new read-only `get_mail_signature` tool renders the signature from the signed-in user's profile (`GET /me`: display name, job title, e-mail, phones, office) as HTML and plain text. Lines for empty fields are left out and listed in `missing_fields`. User-given values can replace profile values per call through `overrides`.
+  - Operators can set an HTML template (`MCP_MAIL_SIGNATURE_TEMPLATE_FILE`), a plain-text template (`MCP_MAIL_SIGNATURE_TEXT_TEMPLATE_FILE`) and an `https://` logo URL (`MCP_MAIL_SIGNATURE_LOGO_URL`). Invalid values stop the server at startup.
+  - The send and draft tool descriptions, and the server instructions, point at the skill, because many clients never read skills or resources by themselves.
+  - When enabled, the server requests the delegated `User.Read` permission. It needs no admin consent and works for personal accounts. An existing stdio profile may need to sign in once more to consent, unless the app registration already grants `User.Read`.
+  - The MCPB bundle has a new **Enable E-mail Signature** option.
 - `scripts/build_mcpb.py` builds both release bundles (`mcp-microsoft.mcpb` and `mcp-microsoft-nodelete.mcpb`) from the files tracked at a git ref. The no-delete manifest is derived from `manifest.json`, and a test pins the tools it drops to exactly the tools `MCP_DISABLE_DELETION_TOOLS` stops registering. Before this, the no-delete bundle was assembled by hand.
+
+### Changed
+
+- FastMCP raised to `>=4.2.10`, which provides the `Skill` / `SkillCatalogProvider` API used to serve the skill. The full test suite passes unchanged on the new version.
 
 ## [0.12.0] — 2026-11-29
 

@@ -151,6 +151,16 @@ def resolve_upload_global_budget_bytes(config: AppConfig | None = None) -> int:
     return mb * 1024 * 1024
 
 
+def is_mail_signature_enabled(config: AppConfig | None = None) -> bool:
+    """Return True when the mail-signature skill and tool should be served.
+
+    Explicit opt-in only (``MCP_ENABLE_MAIL_SIGNATURE``) in both transports,
+    because enabling it adds the ``User.Read`` scope to the consent request.
+    """
+    runtime_config = config or get_app_config()
+    return bool(runtime_config.enable_mail_signature)
+
+
 def is_deletion_disabled(config: AppConfig | None = None) -> bool:
     """Return True when destructive hard-delete tools should NOT be registered.
 

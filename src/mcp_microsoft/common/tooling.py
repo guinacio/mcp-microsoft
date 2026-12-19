@@ -197,14 +197,28 @@ def register_tool(
     annotations: ToolAnnotations | dict[str, Any] | None = None,
     name: str | None = None,
     title: str | None = None,
+    description_note: str | None = None,
     **kwargs: Any,
 ) -> Any:
-    """Register a tool with a stable human-readable title and flat arguments."""
+    """Register a tool with a stable human-readable title and flat arguments.
+
+    ``description_note`` appends a paragraph to the docstring-derived
+    description, for guidance that depends on server configuration (such as
+    pointing send tools at the served mail-signature skill).
+    """
     tool_name = name or fn.__name__
     tool_title = title or humanize_tool_title(tool_name)
+    wrapped = flatten_request_model(fn)
+    if description_note:
+        # Same base FastMCP derives when no description is passed (the text
+        # before the first docstring section), so the flag adds only the note.
+        from fastmcp.utilities.docstring_parsing import parse_docstring
+
+        base = (parse_docstring(wrapped).description or "").strip()
+        kwargs["description"] = f"{base}\n\n{description_note}" if base else description_note
     return server.tool(
         name=tool_name,
         title=tool_title,
         annotations=annotations,
         **kwargs,
-    )(flatten_request_model(fn))
+    )(wrapped)

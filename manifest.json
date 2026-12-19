@@ -4,7 +4,7 @@
   "display_name": "Microsoft 365",
   "version": "0.12.0",
   "description": "Mail, Calendar, OneDrive, SharePoint, Contacts, and Teams via Microsoft Graph API for personal and enterprise accounts with multi-profile support",
-  "long_description": "Full Microsoft 365 integration for Claude Desktop. Manage emails, drafts, calendar events, OneDrive files, SharePoint sites, contacts, and Teams channels/chats/meetings across multiple accounts (personal Outlook.com/Live and enterprise Azure AD/Entra). Supports multi-profile authentication so you can switch between work and personal accounts seamlessly.\n\n**96 tools** (plus 3 more — a drag-and-drop file upload app, `list_files`, and `read_file` — when Enable File Upload is turned on) covering:\n- **Mail**: Read, send, reply, forward, search, move, and manage emails\n- **Drafts**: Create, update, and send draft messages\n- **Calendar**: Events, scheduling, free/busy lookups, and meeting time suggestions\n- **OneDrive**: Browse, upload, download, search, and manage files\n- **SharePoint**: Browse sites, document libraries, upload/download files, and manage SharePoint lists (work accounts only)\n- **Contacts**: List, search, create, update, and delete contacts; manage contact folders and photos\n- **Teams**: Channels, channel messages, 1:1 and group chats, online meetings, meeting transcripts, recordings, and Copilot AI insights (work accounts only; transcript/recording/AI tools are optional)\n- **Profiles**: Add and switch between multiple Microsoft 365 accounts",
+  "long_description": "Full Microsoft 365 integration for Claude Desktop. Manage emails, drafts, calendar events, OneDrive files, SharePoint sites, contacts, and Teams channels/chats/meetings across multiple accounts (personal Outlook.com/Live and enterprise Azure AD/Entra). Supports multi-profile authentication so you can switch between work and personal accounts seamlessly.\n\n**97 tools** with every option on (including `get_mail_signature`, added by Enable E-mail Signature), plus 3 more — a drag-and-drop file upload app, `list_files`, and `read_file` — when Enable File Upload is turned on, covering:\n- **Mail**: Read, send, reply, forward, search, move, and manage emails\n- **Drafts**: Create, update, and send draft messages\n- **Calendar**: Events, scheduling, free/busy lookups, and meeting time suggestions\n- **OneDrive**: Browse, upload, download, search, and manage files\n- **SharePoint**: Browse sites, document libraries, upload/download files, and manage SharePoint lists (work accounts only)\n- **Contacts**: List, search, create, update, and delete contacts; manage contact folders and photos\n- **Teams**: Channels, channel messages, 1:1 and group chats, online meetings, meeting transcripts, recordings, and Copilot AI insights (work accounts only; transcript/recording/AI tools are optional)\n- **Profiles**: Add and switch between multiple Microsoft 365 accounts",
   "icon": "icon.png",
   "author": {
     "name": "Guilherme Inacio",
@@ -29,7 +29,8 @@
         "MCP_ENABLE_TEAMS_MEETING_ARTIFACTS": "${user_config.enable_teams_meeting_artifacts}",
         "MCP_ENABLE_TEAMS_AI_INSIGHTS": "${user_config.enable_teams_ai_insights}",
         "MCP_DISABLE_DELETION_TOOLS": "${user_config.disable_deletion_tools}",
-        "MCP_ENABLE_FILE_UPLOAD": "${user_config.enable_file_upload}"
+        "MCP_ENABLE_FILE_UPLOAD": "${user_config.enable_file_upload}",
+        "MCP_ENABLE_MAIL_SIGNATURE": "${user_config.enable_mail_signature}"
       }
     }
   },
@@ -60,6 +61,7 @@
     { "name": "delete_folder", "description": "Delete a mail folder and all its contents" },
     { "name": "list_attachments", "description": "List all attachments on an email message" },
     { "name": "download_attachment", "description": "Download an email attachment to disk or as base64" },
+    { "name": "get_mail_signature", "description": "Render the signed-in user's e-mail signature from their directory profile (when Enable E-mail Signature is on)" },
     { "name": "list_calendars", "description": "List all calendars in the user's mailbox" },
     { "name": "list_events", "description": "List events from a calendar" },
     { "name": "list_upcoming_events", "description": "List upcoming events with recurring instance expansion" },
@@ -212,6 +214,13 @@
       "type": "boolean",
       "title": "Enable File Upload App",
       "description": "Adds a drag-and-drop file upload app (requires a client with MCP Apps support, e.g. recent Claude Desktop) plus list_files/read_file tools. Uploaded files can then be sent to OneDrive/SharePoint via the uploaded_file parameter on upload_file/upload_to_site.",
+      "default": false,
+      "required": false
+    },
+    "enable_mail_signature": {
+      "type": "boolean",
+      "title": "Enable E-mail Signature",
+      "description": "Adds the get_mail_signature tool and a mail-signature skill so Claude adds your directory-profile signature to mail it sends, replies to, forwards or drafts. Requests the User.Read permission. The server never changes message bodies itself.",
       "default": false,
       "required": false
     }

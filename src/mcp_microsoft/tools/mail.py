@@ -1964,9 +1964,15 @@ def register(server) -> None:
     register_tool(server, read_email, annotations=READ_ONLY_TOOL)
     register_tool(server, search_emails, annotations=READ_ONLY_TOOL)
     register_tool(server, filter_emails, annotations=READ_ONLY_TOOL)
-    register_tool(server, send_email, annotations=WRITE_TOOL)
-    register_tool(server, reply_email, annotations=WRITE_TOOL)
-    register_tool(server, forward_email, annotations=WRITE_TOOL)
+    from mcp_microsoft.tools.signature import signature_tool_note
+
+    for send_tool in (send_email, reply_email, forward_email):
+        register_tool(
+            server,
+            send_tool,
+            annotations=WRITE_TOOL,
+            description_note=signature_tool_note(send_tool.__name__),
+        )
     register_tool(server, mark_as_read, annotations=IDEMPOTENT_WRITE_TOOL)
     register_tool(server, mark_as_unread, annotations=IDEMPOTENT_WRITE_TOOL)
     register_tool(server, move_email, annotations=WRITE_TOOL)
