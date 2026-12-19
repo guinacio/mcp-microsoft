@@ -40,26 +40,32 @@ Add the signature once per message. Never add a second copy.
 | Tool | Where the signature goes |
 | --- | --- |
 | `send_email`, `create_draft` | Send `body_type="html"` with the user's text as HTML, then `<br><br>`, then `html`. For a plain-text body, keep `body_type="text"` and end the body with a blank line and then `text`. |
-| `reply_email` | At the end of `body`: a blank line, then `text`. Graph puts this comment above the quoted history and does not document HTML in it, so use the plain-text form. |
+| Replies (`reply_email`, `create_reply_draft`) | Use the reply procedure below, not the `comment`-based tools. |
 | `forward_email` | At the end of `comment`: a blank line, then `text`. Graph puts the comment above the forwarded message. |
-| `create_reply_draft` with a `body` | At the end of `body`: a blank line, then `text`. |
 | `update_draft` | Keep the signature already in the draft. If the draft has none, add it only at the end of the text you are adding. With `preserve_history=true` your new text is placed above the existing body, so the signature goes at the end of your new text. With `preserve_history=false` the body you send replaces the whole draft, so it must end with the signature. |
 | `send_draft` | Never add a signature. |
 
-## HTML signature in a reply
+## Replying with a signature
 
-The immediate `reply_email` tool only takes plain text. When the user wants
-the HTML signature, with logo and formatting, in a reply:
+`reply_email` and the `body` of `create_reply_draft` become Graph's reply
+`comment`. Graph does not document how a comment is rendered, so its line
+breaks and formatting are unreliable. Reply this way instead:
 
 1. `create_reply_draft` with the `message_id` and `reply_all`, without `body`.
 2. `update_draft` on the new draft with `preserve_history=true`,
    `body_type="html"`, and `body` set to the reply as HTML, then `<br><br>`,
    then `html`. This places the reply and the signature above the quoted
    conversation.
-3. `send_draft` only once the user wants it sent.
+3. `send_draft` when the user wants it sent. If the user asked for an
+   immediate reply, send it right away. Otherwise show the draft first.
+
+Use `reply_email` with `text` at the end of `body` only when the draft tools
+fail.
 
 ## Notes
 
+- In `forward_email` the comment has the same rendering caveat. There is no
+  forward-draft tool, so the plain-text form is the best available there.
 - The logo is a remote image. Some mail clients hide remote images until the
   reader allows them, and the text after it is still shown.
 - A signature can differ per account. When the user writes from another

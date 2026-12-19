@@ -11,6 +11,8 @@ A template is HTML (or plain text) containing ``{{field}}`` placeholders, one
 of :data:`SIGNATURE_FIELDS`. Rendering is line based: **a line that refers to
 a field with no value is left out**, so a missing job title or phone number
 removes its whole line (label included) instead of leaving ``Phone: `` behind.
+Put each optional field on its own line: a one-line (minified) template loses
+everything when any field on it is empty, which the tool reports as a failure.
 Lines without placeholders are always kept. Values are HTML-escaped in the
 HTML template and inserted verbatim (after control characters are removed)
 in the text template.
@@ -42,6 +44,7 @@ MAX_FIELD_CHARS = 256
 MAX_LOGO_URL_CHARS = 2048
 
 _PLACEHOLDER = re.compile(r"\{\{\s*([a-z_]+)\s*\}\}")
+_ANY_BRACES = re.compile(r"\{\{.*?\}\}")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
 
 DEFAULT_HTML_TEMPLATE = """\
@@ -101,13 +104,23 @@ def validate_template(template: str, *, source: str) -> str:
         raise SignatureConfigError(
             f"{source} is larger than {MAX_TEMPLATE_BYTES} bytes"
         )
+    # Every "{{" / "}}" must belong to a known placeholder: a misspelt one
+    # ({{Display_Name}}, {{ job-title }}) would otherwise reach recipients as
+    # literal text.
     unknown = sorted(
         {name for name in _PLACEHOLDER.findall(template)} - set(SIGNATURE_FIELDS)
     )
+    leftover = _PLACEHOLDER.sub("", template)
+    if "{{{" in template or "}}}" in template or "{{" in leftover or "}}" in leftover:
+        unknown.extend(
+            sorted({token.strip() for token in _ANY_BRACES.findall(leftover)})
+            or ["(unbalanced braces)"]
+        )
     if unknown:
         raise SignatureConfigError(
-            f"{source} uses unknown placeholder(s) {', '.join(unknown)}; "
-            f"allowed: {', '.join(SIGNATURE_FIELDS)}"
+            f"{source} uses unknown or malformed placeholder(s) "
+            f"{', '.join(unknown)}; allowed: "
+            + ", ".join("{{" + name + "}}" for name in SIGNATURE_FIELDS)
         )
     if not template.strip():
         raise SignatureConfigError(f"{source} is empty")
@@ -192,7 +205,9 @@ def _render_lines(template: str, values: dict[str, str], *, escape: bool) -> str
 
 
 def _text_from_html(rendered_html: str) -> str:
-    lines = [line.strip() for line in strip_html(rendered_html).splitlines()]
+    # Side-by-side table cells would otherwise run together ("AnnCTO").
+    spaced = re.sub(r"</t[dh]\s*>", " ", rendered_html, flags=re.IGNORECASE)
+    lines = [" ".join(line.split()) for line in strip_html(spaced).splitlines()]
     body = "\n".join(line for line in lines if line)
     return f"-- \n{body}" if body else ""
 
@@ -223,5 +238,9 @@ def render_signature(
         html=rendered_html,
         text=rendered_text,
         fields_used=tuple(name for name in ordered if values[name]),
-        missing_fields=tuple(name for name in ordered if not values[name]),
+        # The logo is operator configuration, not a profile value the user
+        # could supply, so an unset logo is not reported as missing.
+        missing_fields=tuple(
+            name for name in ordered if not values[name] and name != "logo_url"
+        ),
     )

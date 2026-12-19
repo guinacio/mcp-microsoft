@@ -275,8 +275,8 @@ class MailSignatureResponse(ActionResult):
         default="",
         description=(
             "Plain-text signature beginning with the '-- ' separator. Use it for "
-            "text bodies and for the comment of reply_email, forward_email and "
-            "create_reply_draft."
+            "text bodies and for the forward_email comment. For replies use the "
+            "draft flow with `html` (see the tool description)."
         ),
     )
     fields_used: list[str] = Field(

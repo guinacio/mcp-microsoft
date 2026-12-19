@@ -210,7 +210,11 @@ def register_tool(
     tool_title = title or humanize_tool_title(tool_name)
     wrapped = flatten_request_model(fn)
     if description_note:
-        base = (inspect.getdoc(wrapped) or "").strip()
+        # Same base FastMCP derives when no description is passed (the text
+        # before the first docstring section), so the flag adds only the note.
+        from fastmcp.utilities.docstring_parsing import parse_docstring
+
+        base = (parse_docstring(wrapped).description or "").strip()
         kwargs["description"] = f"{base}\n\n{description_note}" if base else description_note
     return server.tool(
         name=tool_name,

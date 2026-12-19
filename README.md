@@ -136,14 +136,15 @@ Set `MCP_ENABLE_MAIL_SIGNATURE=true` to give outgoing mail the signed-in user's 
 
 - **From the directory profile.** `GET /me` supplies the display name, job title, e-mail (`mail`, or the sign-in name when `mail` is empty, as on many personal accounts), first business phone, mobile phone and office. This needs the delegated `User.Read` permission, which is requested only while the flag is on. It needs no admin consent and works for personal accounts.
 - **Missing fields are left out.** A template line that refers to an empty field is dropped, label included. The tool lists those fields in `missing_fields`. A value the user gives (for example a job title missing from the directory) can be passed in `overrides` for that call.
-- **Placement.** The signature goes at the end of the user's text, above quoted history. New messages and drafts use the HTML form. `reply_email` and `forward_email` use the plain-text form, because Graph's reply/forward `comment` has no documented content type. A reply with the HTML signature goes through `create_reply_draft` → `update_draft(preserve_history=true, body_type="html")` → `send_draft`. `send_draft` never adds one, so a signature is never added twice.
+- **Placement.** The signature goes at the end of the user's text, above quoted history. New messages and drafts use the HTML form. Replies go through `create_reply_draft` → `update_draft(preserve_history=true, body_type="html")` → `send_draft`, because Graph does not document how the `comment` of `reply_email` is rendered. `forward_email` has no draft equivalent here, so it gets the plain-text form in its `comment`, and Graph may collapse its line breaks. `send_draft` never adds one, so a signature is never added twice.
+- **Profiles with explicit scopes.** A stdio profile whose `profiles.json` entry lists its own `scopes` does not get `User.Read` automatically; add it to that list.
 - **Opting out.** The user can ask for no signature for any message. Turning the flag off removes the skill, the tool and the extra scope.
 
 Operators can customise it:
 
 | Variable | Description |
 |---|---|
-| `MCP_MAIL_SIGNATURE_TEMPLATE_FILE` | HTML template file on the server (max 16 KiB). Placeholders: `{{display_name}}`, `{{job_title}}`, `{{email}}`, `{{business_phone}}`, `{{mobile_phone}}`, `{{office_location}}`, `{{logo_url}}`. Unknown placeholders stop the server at startup. |
+| `MCP_MAIL_SIGNATURE_TEMPLATE_FILE` | HTML template file on the server (max 16 KiB). Placeholders: `{{display_name}}`, `{{job_title}}`, `{{email}}`, `{{business_phone}}`, `{{mobile_phone}}`, `{{office_location}}`, `{{logo_url}}`. Unknown or misspelt placeholders stop the server at startup. Put each optional field on its own line: a line whose field is empty is left out. |
 | `MCP_MAIL_SIGNATURE_TEXT_TEMPLATE_FILE` | Plain-text template. Without one, the text form is derived from the HTML (or from the built-in text template when no HTML template is set). |
 | `MCP_MAIL_SIGNATURE_LOGO_URL` | Public `https://` URL of a logo image, used by `{{logo_url}}`. |
 

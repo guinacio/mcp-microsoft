@@ -68,8 +68,10 @@ _COMPOSE_NOTE = (
     "E-mail signature: this server serves the mail-signature skill "
     f"({SKILL_URI}). Unless the user asked for no signature, call "
     "get_mail_signature first and add the returned signature once, at the end "
-    "of the user's own text and above any quoted history. Placement for each "
-    "tool is described in the skill and in get_mail_signature."
+    "of the user's own text and above any quoted history. Replies with a "
+    "signature go through create_reply_draft, update_draft "
+    "(preserve_history=true, body_type='html') and send_draft. Placement for "
+    "each tool is described in the skill and in get_mail_signature."
 )
 _SEND_DRAFT_NOTE = (
     "E-mail signature: send_draft sends the draft as it is. Never add a "
@@ -83,7 +85,9 @@ SERVER_INSTRUCTIONS = (
     "reply_email, forward_email, create_draft, create_reply_draft or "
     "update_draft, follow that skill: call get_mail_signature and add the "
     "signature once, at the end of the user's text and above quoted history, "
-    "unless the user asked for none. Never add one in send_draft."
+    "unless the user asked for none. Reply through create_reply_draft, "
+    "update_draft and send_draft when adding a signature. Never add one in "
+    "send_draft."
 )
 
 _templates: SignatureTemplates | None = None
@@ -134,12 +138,14 @@ async def get_mail_signature(params: GetMailSignatureInput) -> MailSignatureResp
 
     Placement: add the signature once, at the end of the user's own text and
     above any quoted history. Use `html` with body_type='html' in send_email,
-    create_draft and update_draft. Use `text` (after a blank line) in the
-    comment of reply_email and forward_email and in the body of
-    create_reply_draft, because Graph does not document HTML there. Never add
-    a signature in send_draft or when the text already contains it. Skip it
-    when the user asks for no signature. The full procedure is the served
-    mail-signature skill (skill://mail-signature/SKILL.md).
+    create_draft and update_draft. For a reply, call create_reply_draft
+    without body, then update_draft(preserve_history=true, body_type='html',
+    body=reply + '<br><br>' + html), then send_draft. Graph does not document
+    how a reply or forward comment is rendered, so use `text` (after a blank
+    line) only in the forward_email comment. Never add a signature in
+    send_draft or when the text already contains it. Skip it when the user
+    asks for no signature. The full procedure is the served mail-signature
+    skill (skill://mail-signature/SKILL.md).
 
     Args:
         overrides: Optional values to use instead of the directory profile.
@@ -172,18 +178,31 @@ async def get_mail_signature(params: GetMailSignatureInput) -> MailSignatureResp
     rendered = render_signature(templates, fields)
     # A template that names profile fields but finds none of them would only
     # carry its static frame (logo, labels): report that instead of a
-    # signature with no identity in it.
+    # signature with no identity in it. Either form coming out empty (a
+    # one-line template that lost its only line) is a failure too, so a
+    # client never sends an unsigned message believing it is signed.
     referenced = {*rendered.fields_used, *rendered.missing_fields} - {"logo_url"}
     found = set(rendered.fields_used) - {"logo_url"}
+    error: str | None = None
     if referenced and not found:
+        error = (
+            "No signature: the directory profile has none of the fields the "
+            "template uses. Ask the user for the values and pass them in "
+            "overrides, or send without a signature."
+        )
+    elif not rendered.html.strip() or not rendered.text.strip():
+        error = (
+            "No signature: every template line refers to a field that is "
+            f"empty ({', '.join(rendered.missing_fields)}). Ask the user for "
+            "the values and pass them in overrides, or send without a "
+            "signature. Operators: put each optional field on its own "
+            "template line."
+        )
+    if error is not None:
         return MailSignatureResponse(
             success=False,
             action="get_mail_signature",
-            error=(
-                "No signature: the directory profile has none of the fields "
-                "the template uses. Ask the user for the values and pass them "
-                "in overrides, or send without a signature."
-            ),
+            error=error,
             missing_fields=list(rendered.missing_fields),
             skill_uri=SKILL_URI,
         )

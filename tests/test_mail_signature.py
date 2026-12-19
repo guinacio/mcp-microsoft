@@ -133,12 +133,12 @@ def test_missing_fields_drop_their_whole_line() -> None:
     assert "<img" not in rendered.html  # no logo configured
     assert "Phone:" not in rendered.text
     assert rendered.text == "-- \nDana Swope\ndana@contoso.com"
+    # The logo is operator configuration, never reported as missing.
     assert set(rendered.missing_fields) == {
         "job_title",
         "business_phone",
         "mobile_phone",
         "office_location",
-        "logo_url",
     }
     assert rendered.fields_used == ("display_name", "email")
 
@@ -189,6 +189,23 @@ def test_template_with_unknown_placeholder_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(SignatureConfigError, match="manager"):
         load_signature_templates(html_template_file=str(template))
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "<b>{{Display_Name}}</b>",
+        "{{ job-title }}",
+        "{{display_name1}}",
+        "{{{display_name}}}",
+        "Name: {{display_name}} }}",
+    ],
+)
+def test_misspelt_or_malformed_placeholders_are_rejected(template: str) -> None:
+    from mcp_microsoft.common.signature import validate_template
+
+    with pytest.raises(SignatureConfigError, match="malformed"):
+        validate_template(template, source="T")
 
 
 def test_oversized_or_unreadable_template_is_rejected(tmp_path: Path) -> None:
@@ -531,3 +548,63 @@ async def test_static_operator_template_needs_no_profile_fields(
     assert result.success is True
     assert result.html == "<p>Contoso Ltd · contoso.com</p>"
     assert result.text == "-- \nContoso Ltd · contoso.com"
+
+
+def test_derived_text_separates_table_cells(tmp_path: Path) -> None:
+    template = tmp_path / "table.html"
+    template.write_text(
+        "<table><tr>\n<td>{{display_name}}</td><td>{{job_title}}</td>\n</tr></table>",
+        encoding="utf-8",
+    )
+
+    rendered = render_signature(
+        load_signature_templates(html_template_file=str(template)),
+        {"display_name": "Ann", "job_title": "CTO"},
+    )
+
+    assert rendered.text == "-- \nAnn CTO"
+
+
+@pytest.mark.asyncio
+async def test_one_line_template_that_loses_its_line_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    template = tmp_path / "minified.html"
+    template.write_text(
+        "<table><tr><td><b>{{display_name}}</b><br>{{job_title}}<br>"
+        "M: {{mobile_phone}}</td></tr></table>",
+        encoding="utf-8",
+    )
+    signature.configure_templates(
+        AppConfig(enable_mail_signature=True, mail_signature_template_file=str(template))
+    )
+    _use_profile(monkeypatch, {"displayName": "Ann", "jobTitle": "CTO"})
+
+    result = await signature.get_mail_signature(signature.GetMailSignatureInput())
+
+    assert result.success is False
+    assert result.html == ""
+    assert "mobile_phone" in (result.error or "")
+
+
+@pytest.mark.asyncio
+async def test_enabling_the_flag_only_appends_the_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plain = FastMCP("plain")
+    mail.register(plain)
+    drafts.register(plain)
+    before = {t.name: t.description for t in await plain.list_tools(run_middleware=False)}
+
+    monkeypatch.setenv("MCP_ENABLE_MAIL_SIGNATURE", "true")
+    reset_app_config()
+    noted = FastMCP("noted")
+    mail.register(noted)
+    drafts.register(noted)
+    after = {t.name: t.description for t in await noted.list_tools(run_middleware=False)}
+
+    for name in signature.SIGNATURE_AWARE_TOOLS:
+        note = signature.signature_tool_note(name)
+        assert after[name] == f"{before[name]}\n\n{note}", name
+        assert "Returns:" not in after[name]
+    assert after["list_drafts"] == before["list_drafts"]

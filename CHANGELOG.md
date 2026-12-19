@@ -17,12 +17,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - The send and draft tool descriptions, and the server instructions, point at the skill, because many clients never read skills or resources by themselves.
   - When enabled, the server requests the delegated `User.Read` permission. It needs no admin consent and works for personal accounts. An existing stdio profile may need to sign in once more to consent, unless the app registration already grants `User.Read`.
   - The MCPB bundle has a new **Enable E-mail Signature** option.
+- `scripts/build_mcpb.py` builds both release bundles (`mcp-microsoft.mcpb` and `mcp-microsoft-nodelete.mcpb`) from the files tracked at a git ref. The no-delete manifest is derived from `manifest.json`, and a test pins the tools it drops to exactly the tools `MCP_DISABLE_DELETION_TOOLS` stops registering. Before this, the no-delete bundle was assembled by hand.
 
 ### Changed
 
 - FastMCP raised to `>=4.2.10`, which provides the `Skill` / `SkillCatalogProvider` API used to serve the skill. The full test suite passes unchanged on the new version.
-
-- `scripts/build_mcpb.py` builds both release bundles (`mcp-microsoft.mcpb` and `mcp-microsoft-nodelete.mcpb`) from the files tracked at a git ref. The no-delete manifest is derived from `manifest.json`, and a test pins the tools it drops to exactly the tools `MCP_DISABLE_DELETION_TOOLS` stops registering. Before this, the no-delete bundle was assembled by hand.
 
 ## [0.12.0] — 2026-11-29
 
